@@ -97,6 +97,7 @@ public partial class StoryTextEditorView : UserControl
         if (e.PropertyName is nameof(StoryTextEditorWindowViewModel.FullPlainText)
             or nameof(StoryTextEditorWindowViewModel.FullRawText))
         {
+            _pendingCaretOffset ??= _vm?.ConsumePendingCaretOffset();
             ScheduleEditorsSyncFromViewModel();
         }
     }
@@ -118,6 +119,9 @@ public partial class StoryTextEditorView : UserControl
 
     private void OnStoryTextEditorCaretPositionChanged(object? sender, EventArgs e)
     {
+        if (_isSyncingEditorText)
+            return;
+
         RememberEditorPosition();
         _vm?.SetActiveTextOffset(StoryTextEditor.TextArea.Caret.Offset);
     }
@@ -159,8 +163,12 @@ public partial class StoryTextEditorView : UserControl
         if (_vm is null)
             return;
 
+        RememberEditorPosition();
         SetEditorText(StoryTextEditor, _vm.FullPlainText);
         SetEditorText(SourceContextEditor, _vm.FullRawText);
+        if (!_pendingCaretOffset.HasValue)
+            RestoreLastEditorPosition();
+
         StoryTextEditor.TextArea.TextView.Redraw();
         SourceContextEditor.TextArea.TextView.Redraw();
     }

@@ -35,6 +35,8 @@ public sealed class StoryTextEditorWindowViewModel : BaseViewModel
     private string _statusText = "Ready";
     private StoryTextFragmentItem? _activeFragment;
     private int _activeSegmentIndex;
+    private int _activeSegmentTextOffset;
+    private int? _pendingCaretOffset;
     private string _activeSpeakerCode = "Narrator";
     private bool _isChangingLabelSelection;
     private StoryRoute? _selectedRoute;
@@ -121,9 +123,12 @@ public sealed class StoryTextEditorWindowViewModel : BaseViewModel
             if (_activeFragment is null)
                 return;
 
+            var activeSegmentTextOffset = _activeSegmentTextOffset;
             CaptureEditedFragmentTexts();
             SetFragmentSegmentSpeaker(_activeFragment, _activeSegmentIndex, normalized == "Narrator" ? string.Empty : normalized);
             BuildDocument();
+            _pendingCaretOffset = FindSegmentOffset(_activeFragment.Id, _activeSegmentIndex, activeSegmentTextOffset);
+            OnPropertyChanged(nameof(FullPlainText));
             OnPropertyChanged(nameof(IsDocumentModified));
         }
     }
@@ -163,7 +168,18 @@ public sealed class StoryTextEditorWindowViewModel : BaseViewModel
             ? null
             : Fragments.FirstOrDefault(x => x.Id == range.FragmentId);
 
+        _activeSegmentTextOffset = range is null
+            ? 0
+            : Math.Clamp(offset - range.Start, 0, range.Length);
+
         SetActiveFragment(fragment, range?.SegmentIndex ?? 0);
+    }
+
+    public int? ConsumePendingCaretOffset()
+    {
+        var caretOffset = _pendingCaretOffset;
+        _pendingCaretOffset = null;
+        return caretOffset;
     }
 
     public int InsertDialogueBreakAtOffset(int offset)

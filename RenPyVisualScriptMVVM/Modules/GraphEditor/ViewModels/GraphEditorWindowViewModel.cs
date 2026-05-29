@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using RenPyVisualScriptMVVM.Modules.Editors.Services;
 using RenPyVisualScriptMVVM.Modules.Editors.Models;
 using RenPyVisualScriptMVVM.Modules.GraphEditor.Models;
@@ -8,14 +9,38 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
 namespace RenPyVisualScriptMVVM.Modules.GraphEditor.ViewModels;
 
 public sealed class GraphEditorWindowViewModel : BaseViewModel
 {
+    private static readonly Regex ImageDefinitionRegex = new(
+        @"^\s*image\s+(?<name>[A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*)*)\s*=\s*(?:""(?<path_dq>[^""]+)""|'(?<path_sq>[^']+)')",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ShowSceneImageRegex = new(
+        @"^\s*(?:scene|show)\s+(?<name>[A-Za-z_][A-Za-z0-9_]*(?:\s+[A-Za-z_][A-Za-z0-9_]*)*)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly Regex ShowSceneQuotedPathRegex = new(
+        @"^\s*(?:scene|show)\s+(?:""(?<path_dq>[^""]+)""|'(?<path_sq>[^']+)')",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    private static readonly HashSet<string> ImageCommandStopWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "as",
+        "at",
+        "behind",
+        "onlayer",
+        "with",
+        "zorder"
+    };
+
     private ProjectStructureSnapshot? _snapshot;
     private string? _projectName;
+    private readonly Dictionary<string, ImageBrush?> _imageBrushCache = new(StringComparer.OrdinalIgnoreCase);
 
     public string Title { get; private set; } = "Graph Editor";
     public string? ProjectPath { get; private set; }
@@ -28,6 +53,7 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
         _snapshot = snapshot;
         _projectName = projectName;
         ProjectPath = projectPath;
+        _imageBrushCache.Clear();
         Title = string.IsNullOrWhiteSpace(projectName)
             ? "Graph Editor"
             : $"Graph Editor — {projectName}";
@@ -72,6 +98,7 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
         const double startY     = 120;
 
         var nodeByLabel = new Dictionary<string, Node>(StringComparer.OrdinalIgnoreCase);
+        var imageIndex = BuildProjectImageIndex(ProjectPath);
 
         // ── 1. Create all nodes (position TBD) ──────────────────────────────
         foreach (var label in orderedLabels)
@@ -84,7 +111,7 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
             {
                 Title             = label.Name,
                 Background        = GetNodeBrush(label.FilePath),
-                ImageBackground   = null,
+                ImageBackground   = CreateImageBrush(FindFirstLabelImagePath(label, imageIndex)),
                 Size              = new Size(nodeWidth, nodeHeight),
                 IsGeneratedManually = false,
                 SourceFilePath    = sourceFilePath,
@@ -340,6 +367,198 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
         }
 
         return (nodes, edges);
+    }
+
+    private ImageBrush? CreateImageBrush(string? imagePath)
+    {
+        if (string.IsNullOrWhiteSpace(imagePath))
+            return null;
+
+        if (_imageBrushCache.TryGetValue(imagePath, out var cachedBrush))
+            return cachedBrush;
+
+        try
+        {
+            var brush = new ImageBrush
+            {
+                Source = new Bitmap(imagePath),
+                Stretch = Stretch.UniformToFill,
+                AlignmentX = AlignmentX.Center,
+                AlignmentY = AlignmentY.Center
+            };
+            _imageBrushCache[imagePath] = brush;
+            return brush;
+        }
+        catch
+        {
+            _imageBrushCache[imagePath] = null;
+            return null;
+        }
+    }
+
+    private static string? FindFirstLabelImagePath(
+        LabelOutlineItem label,
+        IReadOnlyDictionary<string, string> imageIndex)
+    {
+        foreach (var line in label.BodyLines)
+        {
+            var directPathMatch = ShowSceneQuotedPathRegex.Match(line);
+            if (directPathMatch.Success)
+            {
+                var directPath = ExtractPath(directPathMatch);
+                if (imageIndex.TryGetValue(NormalizeImageName(directPath), out var resolvedDirectPath))
+                    return resolvedDirectPath;
+            }
+
+            var match = ShowSceneImageRegex.Match(line);
+            if (!match.Success)
+                continue;
+
+            var imageName = TrimImageCommandName(match.Groups["name"].Value);
+            while (!string.IsNullOrWhiteSpace(imageName))
+            {
+                if (imageIndex.TryGetValue(NormalizeImageName(imageName), out var imagePath))
+                    return imagePath;
+
+                var lastSpace = imageName.LastIndexOf(' ');
+                imageName = lastSpace < 0 ? string.Empty : imageName[..lastSpace];
+            }
+        }
+
+        return null;
+    }
+
+    private static Dictionary<string, string> BuildProjectImageIndex(string? projectPath)
+    {
+        var index = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(projectPath) || !Directory.Exists(projectPath))
+            return index;
+
+        foreach (var file in Directory.EnumerateFiles(projectPath, "*", SearchOption.AllDirectories)
+                     .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        {
+            if (IsImageFile(file))
+                AddImageFileAliases(index, projectPath, file);
+        }
+
+        foreach (var scriptFile in Directory.EnumerateFiles(projectPath, "*.rpy", SearchOption.AllDirectories)
+                     .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        {
+            foreach (var line in File.ReadLines(scriptFile))
+            {
+                var match = ImageDefinitionRegex.Match(line);
+                if (!match.Success)
+                    continue;
+
+                var imagePath = ResolveImagePath(projectPath, ExtractPath(match));
+                if (imagePath is null)
+                    continue;
+
+                AddImageAlias(index, match.Groups["name"].Value, imagePath);
+            }
+        }
+
+        return index;
+    }
+
+    private static void AddImageFileAliases(Dictionary<string, string> index, string projectPath, string file)
+    {
+        var fileName = Path.GetFileNameWithoutExtension(file);
+        AddImageAlias(index, fileName, file);
+        AddImageAlias(index, fileName.Replace('_', ' ').Replace('-', ' '), file);
+
+        var relativePath = Path.GetRelativePath(projectPath, file).Replace('\\', '/');
+        var relativeWithoutExtension = Path.ChangeExtension(relativePath, null)?.Replace('\\', '/');
+        AddImageAlias(index, relativeWithoutExtension, file);
+
+        foreach (var prefix in new[] { "game/images/", "images/", "game/" })
+        {
+            if (relativeWithoutExtension?.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) == true)
+                AddImageAlias(index, relativeWithoutExtension[prefix.Length..], file);
+        }
+    }
+
+    private static void AddImageAlias(Dictionary<string, string> index, string? imageName, string imagePath)
+    {
+        var normalized = NormalizeImageName(imageName);
+        if (!string.IsNullOrWhiteSpace(normalized) && !index.ContainsKey(normalized))
+            index[normalized] = imagePath;
+    }
+
+    private static string? ResolveImagePath(string projectPath, string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !IsImageFile(path))
+            return null;
+
+        var candidates = Path.IsPathRooted(path)
+            ? new[] { path }
+            : new[]
+            {
+                Path.Combine(projectPath, path),
+                Path.Combine(projectPath, "game", path)
+            };
+
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                var fullPath = Path.GetFullPath(candidate);
+                if (File.Exists(fullPath))
+                    return fullPath;
+            }
+            catch
+            {
+            }
+        }
+
+        return null;
+    }
+
+    private static string ExtractPath(Match match)
+    {
+        if (match.Groups["path_dq"].Success)
+            return match.Groups["path_dq"].Value;
+
+        if (match.Groups["path_sq"].Success)
+            return match.Groups["path_sq"].Value;
+
+        return string.Empty;
+    }
+
+    private static string TrimImageCommandName(string value)
+    {
+        var tokens = value
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .TakeWhile(token => !ImageCommandStopWords.Contains(token))
+            .ToArray();
+
+        return string.Join(' ', tokens);
+    }
+
+    private static string NormalizeImageName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return string.Empty;
+
+        var withoutExtension = IsImageFile(value) ? Path.ChangeExtension(value, null) ?? value : value;
+        return withoutExtension
+            .Replace('\\', '/')
+            .Replace('/', ' ')
+            .Replace('_', ' ')
+            .Replace('-', ' ')
+            .Trim()
+            .ToLowerInvariant();
+    }
+
+    private static bool IsImageFile(string path)
+    {
+        var extension = Path.GetExtension(path);
+        return extension.Equals(".png", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".webp", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".bmp", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".gif", StringComparison.OrdinalIgnoreCase);
     }
 
 

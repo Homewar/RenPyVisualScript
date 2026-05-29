@@ -35,6 +35,8 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.ViewModels;
 public sealed class ScriptEditorViewModel : BaseViewModel
 {
     private static readonly Regex CharacterCodeRegex = new("^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.Compiled);
+    private static readonly Regex CharacterDefinitionRegex = new(@"^\s*define\s+(?<code>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*Character\((?<args>.*)\)\s*$", RegexOptions.Compiled);
+    private static readonly Regex CharacterImageArgumentRegex = new(@"image\s*=\s*(?:""(?<value_dq>[^""]*)""|'(?<value_sq>[^']*)')", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ImageDefinitionPrefixRegex = new(@"^\s*image\s+(?<tag>[A-Za-z_][A-Za-z0-9_]*)\s*=", RegexOptions.Compiled);
     private readonly IProjectContext _ctx;
     private readonly ISettingsService _settings;
@@ -538,6 +540,79 @@ public sealed class ScriptEditorViewModel : BaseViewModel
         NavigateToFile(targetFile, lineNumber);
     }
 
+    public CharacterCreationRequest BuildCharacterEditRequest(Character character)
+    {
+        return new CharacterCreationRequest
+        {
+            CodeName = character.Name,
+            DisplayName = character.InGameName,
+            Color = character.Color,
+            ImageTag = TryReadCharacterImageTag(character)
+        };
+    }
+
+    public void UpdateCharacter(Character character, CharacterCreationRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(ProjectPath))
+            throw new InvalidOperationException("Project path is not set.");
+
+        if (request is null)
+            throw new InvalidOperationException("Character data is missing.");
+
+        var codeName = character.Name.Trim();
+        var requestedCodeName = request.CodeName.Trim();
+        var displayName = request.DisplayName.Trim();
+        var color = request.Color.Trim();
+        var imageTag = request.ImageTag?.Trim();
+        var imageSourcePath = request.ImageSourcePath?.Trim();
+
+        if (!string.Equals(requestedCodeName, codeName, StringComparison.Ordinal))
+            throw new InvalidOperationException("Character code name cannot be changed here.");
+
+        if (!CharacterCodeRegex.IsMatch(codeName))
+            throw new InvalidOperationException("Code name must start with a letter or '_' and contain only letters, digits, and '_'.");
+
+        if (string.IsNullOrWhiteSpace(displayName))
+            throw new InvalidOperationException("Display name cannot be empty.");
+
+        if (!string.IsNullOrWhiteSpace(color) && !color.StartsWith("#", StringComparison.Ordinal))
+            throw new InvalidOperationException("Color must be empty or in hex format like #ffffff.");
+
+        var targetFile = ResolveProjectFilePath(character.FilePath);
+        if (!File.Exists(targetFile))
+            throw new FileNotFoundException("Character definition file was not found.", targetFile);
+
+        var lines = File.ReadAllLines(targetFile);
+        var lineIndex = FindCharacterDefinitionLine(lines, character);
+        if (lineIndex < 0)
+            throw new InvalidOperationException($"Character '{character.Name}' definition was not found.");
+
+        string? resolvedImageRelativePath = null;
+        if (!string.IsNullOrWhiteSpace(imageSourcePath))
+        {
+            var imported = ImportCharacterImage(ProjectPath, codeName, imageSourcePath);
+            resolvedImageRelativePath = imported.relativePath;
+            imageTag ??= codeName;
+        }
+
+        if (!string.IsNullOrWhiteSpace(resolvedImageRelativePath)
+            && !string.IsNullOrWhiteSpace(imageTag)
+            && !HasImageDefinition(lines, imageTag))
+        {
+            var updatedLines = lines.ToList();
+            updatedLines.Insert(lineIndex, BuildImageDefinition(imageTag, resolvedImageRelativePath));
+            lines = updatedLines.ToArray();
+            lineIndex++;
+        }
+
+        lines[lineIndex] = BuildCharacterDefinition(codeName, displayName, color, imageTag);
+        File.WriteAllLines(targetFile, lines, Encoding.UTF8);
+
+        RefreshStructure();
+        ReloadOpenTab(targetFile, lineIndex + 1);
+        NavigateToFile(targetFile, lineIndex + 1);
+    }
+
     public void NavigateToFile(string filePath, int? line = null)
     {
         if (string.IsNullOrWhiteSpace(filePath))
@@ -803,6 +878,78 @@ public sealed class ScriptEditorViewModel : BaseViewModel
             string.Equals(Path.GetFullPath(t.FilePath), normalizedPath, StringComparison.OrdinalIgnoreCase));
 
         existing?.RequestReload(line);
+    }
+
+    private string ResolveProjectFilePath(string filePath)
+    {
+        if (Path.IsPathRooted(filePath))
+            return Path.GetFullPath(filePath);
+
+        if (string.IsNullOrWhiteSpace(ProjectPath))
+            throw new InvalidOperationException("Project path is not set.");
+
+        return Path.GetFullPath(Path.Combine(ProjectPath, filePath));
+    }
+
+    private static int FindCharacterDefinitionLine(IReadOnlyList<string> lines, Character character)
+    {
+        var expectedIndex = character.Line - 1;
+        if (expectedIndex >= 0
+            && expectedIndex < lines.Count
+            && IsCharacterDefinitionLine(lines[expectedIndex], character.Name))
+        {
+            return expectedIndex;
+        }
+
+        for (var i = 0; i < lines.Count; i++)
+        {
+            if (IsCharacterDefinitionLine(lines[i], character.Name))
+                return i;
+        }
+
+        return -1;
+    }
+
+    private static bool IsCharacterDefinitionLine(string line, string characterName)
+    {
+        var match = CharacterDefinitionRegex.Match(line);
+        return match.Success
+               && string.Equals(match.Groups["code"].Value, characterName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string? TryReadCharacterImageTag(Character character)
+    {
+        try
+        {
+            var targetFile = ResolveProjectFilePath(character.FilePath);
+            if (!File.Exists(targetFile))
+                return null;
+
+            var lines = File.ReadAllLines(targetFile);
+            var lineIndex = FindCharacterDefinitionLine(lines, character);
+            if (lineIndex < 0)
+                return null;
+
+            var match = CharacterDefinitionRegex.Match(lines[lineIndex]);
+            if (!match.Success)
+                return null;
+
+            var imageMatch = CharacterImageArgumentRegex.Match(match.Groups["args"].Value);
+            if (!imageMatch.Success)
+                return null;
+
+            if (imageMatch.Groups["value_dq"].Success)
+                return imageMatch.Groups["value_dq"].Value;
+
+            return imageMatch.Groups["value_sq"].Success
+                ? imageMatch.Groups["value_sq"].Value
+                : null;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"Read character image tag error: {ex}");
+            return null;
+        }
     }
 
     private void UpdateOpenTabsAfterRename(string oldPath, string newPath, bool isDirectory)

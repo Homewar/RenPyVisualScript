@@ -24,6 +24,21 @@ public sealed class EditorDialogService : IEditorDialogService
         return dialogResult == true ? vm.Result : null;
     }
 
+    public async Task<CharacterCreationRequest?> ShowEditCharacterDialogAsync(
+        Window owner,
+        IReadOnlyList<CharacterImageOption> imageItems,
+        CharacterCreationRequest initialRequest)
+    {
+        var vm = new CharacterCreateDialogViewModel(imageItems, initialRequest, isEditMode: true);
+        var dialog = new CharacterCreateDialog
+        {
+            DataContext = vm
+        };
+
+        var dialogResult = await dialog.ShowDialog<bool?>(owner);
+        return dialogResult == true ? vm.Result : null;
+    }
+
     public async Task<string?> ShowTextInputDialogAsync(
         Window owner,
         string title,

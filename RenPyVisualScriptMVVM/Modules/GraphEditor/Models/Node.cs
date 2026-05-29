@@ -39,6 +39,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Models
         public bool IsMenuConnector { get; set; }
         public string? MenuName { get; set; }
         public string? RouteName { get; set; }
+        public string LabelStatus { get; set; } = "В разработке";
         public string? SourceFilePath { get; set; }
         public int SourceStartLine { get; set; }
         public int SourceEndLine { get; set; }

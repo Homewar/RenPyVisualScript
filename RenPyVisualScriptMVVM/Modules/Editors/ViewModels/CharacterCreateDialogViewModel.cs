@@ -11,6 +11,11 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.ViewModels;
 public sealed class CharacterCreateDialogViewModel : BaseViewModel, ICloseRequest
 {
     internal CharacterCreationRequest? Result { get; private set; }
+    private readonly bool _isEditMode;
+
+    public string DialogTitle => _isEditMode ? "Edit character" : "Quick character creation";
+    public string CommitText => _isEditMode ? "Save" : "Create";
+    public bool IsCodeNameReadOnly => _isEditMode;
 
     private string? _codeName;
     public string? CodeName
@@ -102,14 +107,47 @@ public sealed class CharacterCreateDialogViewModel : BaseViewModel, ICloseReques
 
     public event Action<bool?>? RequestClose;
 
-    public CharacterCreateDialogViewModel(IEnumerable<CharacterImageOption> imageOptions)
+    public CharacterCreateDialogViewModel(
+        IEnumerable<CharacterImageOption> imageOptions,
+        CharacterCreationRequest? initialRequest = null,
+        bool isEditMode = false)
     {
+        _isEditMode = isEditMode;
         ImageOptions = new ObservableCollection<CharacterImageOption>(imageOptions);
         if (ImageOptions.Count > 0)
             SelectedImage = ImageOptions[0];
 
         CreateCmd = new RelayCommand(Create, CanCreate);
         CancelCmd = new RelayCommand(() => RequestClose?.Invoke(false));
+
+        if (initialRequest is not null)
+            ApplyInitialRequest(initialRequest);
+    }
+
+    private void ApplyInitialRequest(CharacterCreationRequest request)
+    {
+        CodeName = request.CodeName;
+        DisplayName = request.DisplayName;
+        Color = request.Color;
+
+        var imageTag = request.ImageTag?.Trim();
+        if (string.IsNullOrWhiteSpace(imageTag))
+            return;
+
+        var image = FindImageOption(imageTag);
+        if (image is not null)
+            SelectedImage = image;
+    }
+
+    private CharacterImageOption? FindImageOption(string value)
+    {
+        foreach (var option in ImageOptions)
+        {
+            if (string.Equals(option.Value, value, StringComparison.OrdinalIgnoreCase))
+                return option;
+        }
+
+        return null;
     }
 
     private bool CanCreate()

@@ -8,12 +8,12 @@
         mc:Ignorable="d"
         x:Class="RenPyVisualScriptMVVM.Modules.Editors.Views.CharacterCreateDialog"
         x:DataType="vm:CharacterCreateDialogViewModel"
-        Title="Quick character creation"
+        Title="{Binding DialogTitle}"
         Width="460"
-        Height="540"
+        Height="600"
         MinWidth="420"
-        MinHeight="540"
-        MaxHeight="540"
+        MinHeight="600"
+        MaxHeight="650"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
         Background="#1e1e1e">
@@ -75,6 +75,7 @@
         <TextBlock Text="Code name" Foreground="#b8b8b8"/>
 
         <TextBox Text="{Binding CodeName, UpdateSourceTrigger=PropertyChanged}"
+                 IsReadOnly="{Binding IsCodeNameReadOnly}"
                  Watermark="eileen" Foreground="#b8b8b8"/>
       </StackPanel>
 
@@ -147,7 +148,7 @@
                 Background="#252526"
                 Foreground="#f3f3f3"
                 BorderBrush="#3c3c3c"/>
-        <Button Content="Create"
+        <Button Content="{Binding CommitText}"
                 Command="{Binding CreateCmd}"
                 Width="90"
                 Background="#ea592a"

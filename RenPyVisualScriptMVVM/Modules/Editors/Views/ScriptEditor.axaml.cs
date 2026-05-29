@@ -206,6 +206,29 @@ public partial class ScriptEditor : Window
         }
     }
 
+    private async void EditCharacter_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (ViewModel is null || (sender as Control)?.DataContext is not Character character)
+            return;
+
+        var request = await _dialogService.ShowEditCharacterDialogAsync(
+            this,
+            BuildCharacterImageItems(),
+            ViewModel.BuildCharacterEditRequest(character));
+
+        if (request is null)
+            return;
+
+        try
+        {
+            ViewModel.UpdateCharacter(character, request);
+        }
+        catch (Exception ex)
+        {
+            await _dialogService.ShowMessageAsync(this, "Edit character error", ex.Message);
+        }
+    }
+
     private async void CreateFile_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (ViewModel is null)

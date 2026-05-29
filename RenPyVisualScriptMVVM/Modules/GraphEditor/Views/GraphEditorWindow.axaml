@@ -190,13 +190,15 @@
         <Grid Background="#121314">
 
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="310" MinWidth="260"/>
+                <ColumnDefinition Width="8"/>
                 <ColumnDefinition Width="*" MinWidth="400"/>
                 <ColumnDefinition Width="8"/>
-                <ColumnDefinition Width="310" MinWidth="260"/>
+                <ColumnDefinition Width="330" MinWidth="280"/>
             </Grid.ColumnDefinitions>
 
             <!-- Graph editor background -->
-            <Border Grid.Column="0"
+            <Border Grid.Column="2"
                     Background="#121314"
                     ClipToBounds="True">
 
@@ -214,11 +216,11 @@
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Stretch"/>
 
-            <!-- Right sidebar -->
-            <Border Grid.Column="2"
+            <!-- Left sidebar -->
+            <Border Grid.Column="0"
                     Background="#15171B"
                     BorderBrush="#252932"
-                    BorderThickness="1,0,0,0"
+                    BorderThickness="0,0,1,0"
                     Padding="14">
 
                 <Grid RowDefinitions="Auto,* ,Auto,*"
@@ -372,6 +374,170 @@
                             </ListBox.ItemTemplate>
 
                         </ListBox>
+
+                    </Border>
+
+                </Grid>
+
+            </Border>
+
+            <!-- Splitter -->
+            <GridSplitter Width="8"
+                Grid.Column="3"
+                ResizeDirection="Columns"
+                ResizeBehavior="PreviousAndNext"
+                Background="Transparent"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Stretch"/>
+
+            <!-- Right label inspector -->
+            <Border Grid.Column="4"
+                    Background="#15171B"
+                    BorderBrush="#252932"
+                    BorderThickness="1,0,0,0"
+                    Padding="14">
+
+                <Grid RowDefinitions="Auto,Auto,Auto,*"
+                      RowSpacing="14">
+
+                    <StackPanel Grid.Row="0"
+                                Spacing="3">
+
+                        <TextBlock Text="Label Details"
+                                   FontSize="15"
+                                   FontWeight="SemiBold"
+                                   Foreground="White"/>
+
+                        <TextBlock Text="Status, speakers and local stats"
+                                   FontSize="10"
+                                   Foreground="#8B929E"/>
+
+                    </StackPanel>
+
+                    <Border Grid.Row="1"
+                            Background="#101113"
+                            BorderBrush="#252932"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="12">
+
+                        <StackPanel Spacing="10">
+
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="Selected Label"
+                                           Foreground="#8B929E"
+                                           FontSize="11"/>
+                                <TextBlock x:Name="SelectedLabelNameTextBlock"
+                                           Text="No label selected"
+                                           Foreground="#F3F3F3"
+                                           FontSize="16"
+                                           FontWeight="SemiBold"
+                                           TextWrapping="Wrap"/>
+                            </StackPanel>
+
+                            <StackPanel Spacing="5">
+                                <TextBlock Text="Status"
+                                           Foreground="#8B929E"
+                                           FontSize="11"/>
+                                <ComboBox x:Name="LabelStatusComboBox"
+                                          SelectionChanged="OnLabelStatusSelectionChanged"
+                                          IsEnabled="False"
+                                          HorizontalAlignment="Stretch">
+                                    <ComboBoxItem Content="В разработке"/>
+                                    <ComboBoxItem Content="Готов"/>
+                                </ComboBox>
+                            </StackPanel>
+
+                        </StackPanel>
+
+                    </Border>
+
+                    <Border Grid.Row="2"
+                            Background="#101113"
+                            BorderBrush="#252932"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="12">
+
+                        <StackPanel Spacing="8">
+
+                            <TextBlock Text="Speakers"
+                                       Foreground="White"
+                                       FontSize="14"
+                                       FontWeight="SemiBold"/>
+
+                            <ItemsControl x:Name="LabelSpeakersItemsControl">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="#1B1D22"
+                                                CornerRadius="7"
+                                                Padding="8,5"
+                                                Margin="0,0,0,6">
+                                            <TextBlock Text="{Binding}"
+                                                       Foreground="#F3F3F3"
+                                                       FontSize="13"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                        </StackPanel>
+
+                    </Border>
+
+                    <Border Grid.Row="3"
+                            Background="#101113"
+                            BorderBrush="#252932"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="12">
+
+                        <StackPanel Spacing="10">
+
+                            <TextBlock Text="Statistics"
+                                       Foreground="White"
+                                       FontSize="14"
+                                       FontWeight="SemiBold"/>
+
+                            <Grid ColumnDefinitions="*,Auto"
+                                  RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto,Auto,Auto"
+                                  RowSpacing="8"
+                                  ColumnSpacing="10">
+
+                                <TextBlock Text="Text lines" Foreground="#8B929E"/>
+                                <TextBlock x:Name="TextLineCountTextBlock" Grid.Column="1" Foreground="#F3F3F3" FontWeight="SemiBold"/>
+
+                                <TextBlock Grid.Row="1" Text="Words" Foreground="#8B929E"/>
+                                <TextBlock x:Name="WordCountTextBlock" Grid.Row="1" Grid.Column="1" Foreground="#F3F3F3" FontWeight="SemiBold"/>
+
+                                <TextBlock Grid.Row="2" Text="Characters" Foreground="#8B929E"/>
+                                <TextBlock x:Name="CharacterCountTextBlock" Grid.Row="2" Grid.Column="1" Foreground="#F3F3F3" FontWeight="SemiBold"/>
+
+                                <TextBlock Grid.Row="3" Text="Statements" Foreground="#8B929E"/>
+                                <TextBlock x:Name="StatementCountTextBlock" Grid.Row="3" Grid.Column="1" Foreground="#F3F3F3" FontWeight="SemiBold"/>
+
+                                <TextBlock Grid.Row="4" Text="Read time" Foreground="#8B929E"/>
+                                <TextBlock x:Name="ReadTimeTextBlock" Grid.Row="4" Grid.Column="1" Foreground="#F3F3F3" FontWeight="SemiBold"/>
+
+                                <TextBlock Grid.Row="5" Text="Body lines" Foreground="#8B929E"/>
+                                <TextBlock x:Name="BodyLineCountTextBlock" Grid.Row="5" Grid.Column="1" Foreground="#F3F3F3" FontWeight="SemiBold"/>
+
+                                <TextBlock Grid.Row="6" Text="Outgoing links" Foreground="#8B929E"/>
+                                <TextBlock x:Name="OutgoingLinkCountTextBlock" Grid.Row="6" Grid.Column="1" Foreground="#F3F3F3" FontWeight="SemiBold"/>
+
+                                <TextBlock Grid.Row="7" Text="File" Foreground="#8B929E"/>
+                                <TextBlock x:Name="LabelFileTextBlock"
+                                           Grid.Row="7"
+                                           Grid.Column="1"
+                                           Foreground="#F3F3F3"
+                                           FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis"
+                                           MaxWidth="170"/>
+
+                            </Grid>
+
+                        </StackPanel>
 
                     </Border>
 

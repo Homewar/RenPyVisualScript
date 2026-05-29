@@ -94,7 +94,6 @@
                         <MenuItem Header="Open Database Log" Command="{Binding OpenDatabaseLogCmd}"/>
                     </MenuItem>
 
-                    <MenuItem Header="Comming Soon"/>
                 </Menu>
             </views:CustomTitleBar.LeftContent>
 
@@ -254,7 +253,7 @@
 
                                             <ListBox.ItemTemplate>
                                                 <DataTemplate x:DataType="core:Character">
-                                                    <Grid ColumnDefinitions="16,*,Auto" Margin="8,4">
+                                                    <Grid ColumnDefinitions="40,*,Auto,Auto" Margin="8,4">
                                                         <Border Width="32"
                                                                 Height="32"
                                                                 Background="#3a3a3a"
@@ -278,6 +277,19 @@
                                                             <TextBlock Text="{Binding Color}" Foreground="#808080" HorizontalAlignment="Right" FontSize="12"/>
                                                             <TextBlock Text="{Binding Line, StringFormat='{}line {0}'}" Foreground="#808080" FontSize="12" HorizontalAlignment="Right"/>
                                                         </StackPanel>
+
+                                                        <Button Grid.Column="3"
+                                                                Content="..."
+                                                                Click="EditCharacter_OnClick"
+                                                                Width="28"
+                                                                Height="28"
+                                                                Padding="0"
+                                                                Margin="8,2,0,0"
+                                                                VerticalAlignment="Top"
+                                                                Background="Transparent"
+                                                                BorderBrush="Transparent"
+                                                                Foreground="#b8b8b8"
+                                                                ToolTip.Tip="Edit character"/>
                                                     </Grid>
                                                 </DataTemplate>
                                             </ListBox.ItemTemplate>

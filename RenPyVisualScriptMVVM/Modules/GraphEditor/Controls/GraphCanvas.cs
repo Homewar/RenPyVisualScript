@@ -28,6 +28,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         public List<StoryRoute> Routes { get; } = new();
         public List<GraphNote> Notes { get; } = new();
         public event EventHandler? GraphChanged;
+        public event EventHandler? SelectionChanged;
 
         private Node? _draggingNode;
         private Point _dragOffset;
@@ -89,6 +90,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                     _selectedNote = null;
                     _selectedEdge = null;
                 }
+                SelectionChanged?.Invoke(this, EventArgs.Empty);
                 RebuildChildren();
             }
         }
@@ -104,6 +106,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                     _selectedNode = null;
                     _selectedNote = null;
                 }
+                SelectionChanged?.Invoke(this, EventArgs.Empty);
                 RebuildChildren();
             }
         }
@@ -1370,6 +1373,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 _selectedNode = null;
                 _selectedNodes.Clear();
                 _selectedEdge = null;
+                SelectionChanged?.Invoke(this, EventArgs.Empty);
                 RebuildChildren();
                 return;
             }
@@ -1664,6 +1668,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             _selectedNodes.Clear();
             _selectedNodes.Add(node);
             _selectedEdge = null;
+            SelectionChanged?.Invoke(this, EventArgs.Empty);
             RebuildChildren();
         }
 
@@ -1676,6 +1681,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
             _selectedNode = _selectedNodes.LastOrDefault();
             _selectedEdge = null;
+            SelectionChanged?.Invoke(this, EventArgs.Empty);
             RebuildChildren();
         }
 
@@ -1683,6 +1689,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         {
             _selectedNode = null;
             _selectedNodes.Clear();
+            SelectionChanged?.Invoke(this, EventArgs.Empty);
             RebuildChildren();
         }
 
@@ -1692,6 +1699,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             {
                 _selectedNode = node;
                 _selectedEdge = null;
+                SelectionChanged?.Invoke(this, EventArgs.Empty);
                 RebuildChildren();
                 return;
             }
@@ -2247,6 +2255,23 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 {
                     node.X = savedPosition.X;
                     node.Y = savedPosition.Y;
+                    if (!string.IsNullOrWhiteSpace(savedPosition.LabelStatus))
+                    {
+                        node.LabelStatus = savedPosition.LabelStatus;
+                    }
+                }
+            }
+        }
+
+        public void ApplySavedNodeMetadata(IEnumerable<GraphNodePosition> positions)
+        {
+            var positionByTitle = positions.ToDictionary(position => position.NodeTitle, StringComparer.OrdinalIgnoreCase);
+            foreach (var node in Nodes)
+            {
+                if (positionByTitle.TryGetValue(node.Title, out var savedPosition)
+                    && !string.IsNullOrWhiteSpace(savedPosition.LabelStatus))
+                {
+                    node.LabelStatus = savedPosition.LabelStatus;
                 }
             }
         }
@@ -2267,7 +2292,8 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                     {
                         NodeTitle = node.Title,
                         X = node.X,
-                        Y = node.Y
+                        Y = node.Y,
+                        LabelStatus = node.LabelStatus
                     })
                     .ToList(),
                 Notes = Notes

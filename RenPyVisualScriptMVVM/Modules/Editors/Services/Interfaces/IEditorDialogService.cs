@@ -11,6 +11,11 @@ public interface IEditorDialogService
         Window owner,
         IReadOnlyList<CharacterImageOption> imageItems);
 
+    Task<CharacterCreationRequest?> ShowEditCharacterDialogAsync(
+        Window owner,
+        IReadOnlyList<CharacterImageOption> imageItems,
+        CharacterCreationRequest initialRequest);
+
     Task<string?> ShowTextInputDialogAsync(
         Window owner,
         string title,

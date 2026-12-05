@@ -12,7 +12,7 @@
         MinWidth="520"
         MinHeight="280"
         CanResize="False"
-        Background="#1e1e1e">
+        Background="{DynamicResource WorkbenchBackground}">
 
     <DockPanel>
         <views:CustomTitleBar DockPanel.Dock="Top"/>
@@ -21,7 +21,7 @@
             <TextBlock Grid.Row="0"
                        Text="{Binding Message}"
                        TextWrapping="Wrap"
-                       Foreground="#E8EAED"
+                       Foreground="{DynamicResource WorkbenchText}"
                        FontSize="14"/>
 
             <StackPanel Grid.Row="1"

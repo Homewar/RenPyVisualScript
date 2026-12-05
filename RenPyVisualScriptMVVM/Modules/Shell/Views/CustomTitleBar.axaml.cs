@@ -14,6 +14,19 @@ public partial class CustomTitleBar : UserControl
     public static readonly StyledProperty<object?> RightContentProperty =
         AvaloniaProperty.Register<CustomTitleBar, object?>(nameof(RightContent));
 
+    public static readonly DirectProperty<CustomTitleBar, bool> HasLeftContentProperty =
+        AvaloniaProperty.RegisterDirect<CustomTitleBar, bool>(nameof(HasLeftContent), bar => bar.HasLeftContent);
+
+    private bool _hasLeftContent;
+    public bool HasLeftContent => _hasLeftContent;
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == LeftContentProperty)
+            SetAndRaise(HasLeftContentProperty, ref _hasLeftContent, LeftContent is not null);
+    }
+
     public object? LeftContent
     {
         get => GetValue(LeftContentProperty);
@@ -45,7 +58,7 @@ public partial class CustomTitleBar : UserControl
         if (!point.Properties.IsLeftButtonPressed)
             return;
 
-        if (e.ClickCount == 2)
+        if (e.ClickCount == 2 && window.CanResize)
         {
             window.WindowState = window.WindowState == WindowState.Maximized
                 ? WindowState.Normal
@@ -65,7 +78,7 @@ public partial class CustomTitleBar : UserControl
 
     private void MaximizeButton_OnClick(object? sender, RoutedEventArgs e)
     {
-        if (OwnerWindow is { } window)
+        if (OwnerWindow is { CanResize: true } window)
         {
             window.WindowState = window.WindowState == WindowState.Maximized
                 ? WindowState.Normal

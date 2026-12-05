@@ -7,7 +7,7 @@
         MinWidth="420"
         MinHeight="180"
         WindowStartupLocation="CenterOwner"
-        Background="#1e1e1e">
+        Background="{DynamicResource WorkbenchBackground}">
 
   <DockPanel>
   <views:CustomTitleBar DockPanel.Dock="Top"/>
@@ -17,9 +17,9 @@
                IsReadOnly="True"
                AcceptsReturn="True"
                TextWrapping="Wrap"
-               Foreground="#d6d6d6"
-               Background="#252526"
-               BorderBrush="#3c3c3c"/>
+               Foreground="{DynamicResource WorkbenchText}"
+               Background="{DynamicResource WorkbenchPanel}"
+               BorderBrush="{DynamicResource WorkbenchBorder}"/>
     </ScrollViewer>
 
     <StackPanel Grid.Row="1"
@@ -29,7 +29,7 @@
       <Button Content="Copy"
               Width="90"
               Click="Copy_OnClick"/>
-      <Button Content="OK"
+      <Button Classes="primary" Content="OK"
               Width="90"
               IsDefault="True"
               Click="Ok_OnClick"/>

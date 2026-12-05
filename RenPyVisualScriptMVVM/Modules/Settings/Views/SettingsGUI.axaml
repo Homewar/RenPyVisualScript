@@ -15,25 +15,19 @@
 		<vm:SettingsGUIViewModel/>
 	</Design.DataContext>
 
-	<DockPanel>
+    <DockPanel>
         <views:CustomTitleBar DockPanel.Dock="Top"/>
-	<Grid>
-		<Grid.RowDefinitions>
-			<RowDefinition Height="*"/>
-			<RowDefinition Height="auto"/>
-		</Grid.RowDefinitions>
-		<ScrollViewer Grid.Row="0" Margin="8">
-			<pg:PropertyGrid
-			  DataContext="{Binding GUISettings}"
-			  NameWidth="220" />
-		</ScrollViewer>
-		<Button
-	  Grid.Row="1"
-	  HorizontalAlignment="Right"
-	  Command="{Binding SaveGUISettings}" Margin="0,0,10,5" Background="#EA592A">
-			Save Settings
-		</Button>
-	</Grid>
-	</DockPanel>
-	
+        <Border DockPanel.Dock="Top" Classes="toolbar" Padding="14,9">
+            <StackPanel Spacing="3">
+                <TextBlock Classes="panelTitle" Text="PROJECT INSPECTOR"/>
+                <TextBlock Classes="sectionTitle" Text="Novel Interface"/>
+            </StackPanel>
+        </Border>
+        <Border DockPanel.Dock="Bottom" Classes="dialogActions" Padding="12,7">
+            <Button Classes="primary" HorizontalAlignment="Right" Command="{Binding SaveGUISettings}" Content="Save Settings"/>
+        </Border>
+        <ScrollViewer Margin="10" HorizontalScrollBarVisibility="Disabled">
+            <pg:PropertyGrid DataContext="{Binding GUISettings}" NameWidth="190"/>
+        </ScrollViewer>
+    </DockPanel>
 </Window>

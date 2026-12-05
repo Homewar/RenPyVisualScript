@@ -8,4 +8,5 @@ public sealed record StoryTextFragmentEdit(
     string SpeakerCode,
     string Text,
     bool UpdatesSpeaker = true,
-    IReadOnlyList<string>? SegmentSpeakerCodes = null);
+    IReadOnlyList<string>? SegmentSpeakerCodes = null,
+    IReadOnlyList<string>? MarkupSegments = null);

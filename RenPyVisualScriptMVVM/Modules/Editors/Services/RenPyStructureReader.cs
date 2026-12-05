@@ -22,10 +22,6 @@ public sealed class RenPyStructureReader
         @"color\s*=\s*(?:""(?<value_dq>[^""]*)""|'(?<value_sq>[^']*)')",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    private static readonly Regex LabelRegex = new(
-        @"^\s*label\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s*\([^)]*\))?\s*:\s*$",
-        RegexOptions.Compiled);
-
     private static readonly Regex ScreenRegex = new(
         @"^\s*screen\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\([^)]*\))?\s*:\s*$",
         RegexOptions.Compiled);
@@ -47,12 +43,12 @@ public sealed class RenPyStructureReader
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex JumpRegex = new(
-        @"^\s*(?:jump\s+(?<target>[A-Za-z_][A-Za-z0-9_]*)\b|renpy\.jump\(\s*(?:""(?<target_dq>[^""]+)""|'(?<target_sq>[^']+)')\s*\))",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        @"^\s*(?:jump\s+(?<target>\.?[\p{L}_][\p{L}\p{Nd}_]*(?:\.[\p{L}_][\p{L}\p{Nd}_]*)?)(?![\w.])|renpy\.jump\(\s*(?:""(?<target_dq>[^""]+)""|'(?<target_sq>[^']+)')\s*\))",
+        RegexOptions.Compiled);
 
     private static readonly Regex CallRegex = new(
-        @"^\s*(?:call\s+(?<target>[A-Za-z_][A-Za-z0-9_]*)\b|renpy\.call\(\s*(?:""(?<target_dq>[^""]+)""|'(?<target_sq>[^']+)')\s*\))",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        @"^\s*(?:call\s+(?<target>\.?[\p{L}_][\p{L}\p{Nd}_]*(?:\.[\p{L}_][\p{L}\p{Nd}_]*)?)(?![\w.])|renpy\.call\(\s*(?:""(?<target_dq>[^""]+)""|'(?<target_sq>[^']+)')\s*\))",
+        RegexOptions.Compiled);
 
     private static readonly Regex ReturnRegex = new(
         @"^\s*return\b",
@@ -67,7 +63,7 @@ public sealed class RenPyStructureReader
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     private static readonly Regex MenuChoiceRegex = new(
-        @"^\s*(?:""(?<text_dq>[^""]+)""|'(?<text_sq>[^']+)')\s*(?<colon>:)?\s*$",
+        @"^\s*(?:""(?<text_dq>[^""]+)""|'(?<text_sq>[^']+)')\s*(?:if\s+(?<condition>.+?))?\s*(?<colon>:)?\s*(?:#.*)?$",
         RegexOptions.Compiled);
 
     private static readonly Regex MenuHeaderRegex = new(
@@ -86,21 +82,7 @@ public sealed class RenPyStructureReader
         @"^\s*else\s*:\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-    private static readonly HashSet<string> ExcludedFileNames = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "options.rpy",
-        "gui.rpy",
-        "common.rpy",
-        "definitions.rpy",
-        "style.rpy",
-        "styles.rpy",
-        "compat.rpy",
-        "audio.rpy",
-        "updater.rpy",
-        "testcases.rpy"
-    };
-
-    private static readonly HashSet<string> ExcludedLabelNames = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly HashSet<string> ExcludedLabelNames = new(StringComparer.Ordinal)
     {
         "splashscreen",
         "before_main_menu",
@@ -118,77 +100,35 @@ public sealed class RenPyStructureReader
         var characters = new List<Character>();
         var labels = new List<LabelOutlineItem>();
         var links = new List<StructureLinkItem>();
-        var files = EnumerateGameScriptFiles(normalizedProjectPath).ToList();
-        var screenTargets = BuildProjectScreenTargets(files);
+        var documents = ScriptDocument.Enumerate(normalizedProjectPath)
+            .Select(path => new ScriptDocument(path, File.ReadAllBytes(Path.Combine(normalizedProjectPath, path))))
+            .ToList();
+        var screenTargets = BuildProjectScreenTargets(documents);
 
-        foreach (var file in files)
-            ParseFile(normalizedProjectPath, file, screenTargets, characters, labels, links);
+        foreach (var document in documents)
+            ParseFile(document, screenTargets, characters, labels, links);
 
-        return new ProjectStructureSnapshot(characters, labels, links);
-    }
-
-    private static IEnumerable<string> EnumerateGameScriptFiles(string projectPath)
-    {
-        var allFiles = Directory.EnumerateFiles(projectPath, "*.rpy", SearchOption.AllDirectories)
-            .OrderBy(static p => p, StringComparer.OrdinalIgnoreCase);
-
-        foreach (var file in allFiles)
-        {
-            if (IsGameScriptFile(projectPath, file))
-                yield return file;
-        }
-    }
-
-    private static bool IsGameScriptFile(string projectPath, string filePath)
-    {
-        var fileName = Path.GetFileName(filePath);
-        if (ExcludedFileNames.Contains(fileName))
-            return false;
-
-        var normalizedProject = Path.GetFullPath(projectPath)
-            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-        var normalizedFile = Path.GetFullPath(filePath);
-        var relativePath = Path.GetRelativePath(normalizedProject, normalizedFile)
-            .Replace('\\', '/');
-
-        if (relativePath.StartsWith("game/tl/", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        if (relativePath.Contains("/cache/", StringComparison.OrdinalIgnoreCase)
-            || relativePath.Contains("/saves/", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        if (relativePath.StartsWith("renpy/", StringComparison.OrdinalIgnoreCase)
-            || relativePath.StartsWith("common/", StringComparison.OrdinalIgnoreCase)
-            || relativePath.StartsWith("launcher/", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        var segments = relativePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Any(s => s.Equals("testcases", StringComparison.OrdinalIgnoreCase)
-                           || s.Equals("tests", StringComparison.OrdinalIgnoreCase)
-                           || s.Equals("test", StringComparison.OrdinalIgnoreCase)))
-            return false;
-
-        return true;
+        return new ProjectStructureSnapshot(characters, labels, links) { Documents = documents, Symbols = new ScriptSymbolIndex(documents, links) };
     }
 
     private static void ParseFile(
-        string projectPath,
-        string filePath,
+        ScriptDocument document,
         IReadOnlyDictionary<string, IReadOnlyList<(string kind, string target)>> screenTargets,
         List<Character> characters,
         List<LabelOutlineItem> labels,
         List<StructureLinkItem> links)
     {
-        var lines = File.ReadAllLines(filePath);
-        var relativePath = Path.GetRelativePath(projectPath, filePath).Replace('\\', '/');
-        var fileName = Path.GetFileName(filePath);
-        var localPythonFunctionTargets = BuildPythonFunctionTargets(lines);
-        var localScreenTargets = BuildScreenTargets(lines, localPythonFunctionTargets);
+        var lines = Regex.Split(document.Text, "\r\n|\r|\n");
+        var relativePath = document.Path;
+        var fileName = Path.GetFileName(relativePath);
+        var starts = document.Statements.Select(statement => statement.Line).ToHashSet();
+        var syntaxLines = lines.Select((line, index) => starts.Contains(index + 1) ? line : "").ToArray();
+        var localPythonFunctionTargets = BuildPythonFunctionTargets(syntaxLines);
+        var localScreenTargets = BuildScreenTargets(syntaxLines, localPythonFunctionTargets);
 
         for (var i = 0; i < lines.Length; i++)
         {
-            var characterMatch = CharacterRegex.Match(lines[i]);
+            var characterMatch = CharacterRegex.Match(syntaxLines[i]);
             if (!characterMatch.Success)
                 continue;
 
@@ -202,23 +142,32 @@ public sealed class RenPyStructureReader
             characters.Add(new Character(codeName, color, inGameName, relativePath, i + 1));
         }
 
-        var labelHeaders = new List<(string name, int startIndex)>();
-        for (var i = 0; i < lines.Length; i++)
-        {
-            var labelMatch = LabelRegex.Match(lines[i]);
-            if (labelMatch.Success)
-                labelHeaders.Add((labelMatch.Groups[1].Value, i));
-        }
+        if (!document.IsStoryFile)
+            return;
 
-        for (var i = 0; i < labelHeaders.Count; i++)
+        var statements = document.Statements;
+        var statementIndex = statements.Select((item, index) => (item.Start, index)).ToDictionary(pair => pair.Start, pair => pair.index);
+        var topLevel = statements.Where(statement => statement.Indent == 0).ToList();
+        string? owner = null;
+        for (var i = 0; i < topLevel.Count; i++)
         {
-            var (labelName, startIndex) = labelHeaders[i];
-            var endIndex = i + 1 < labelHeaders.Count ? labelHeaders[i + 1].startIndex - 1 : lines.Length - 1;
-            var includeCurrentLabel = IsGameLabel(labelName);
-            if (!includeCurrentLabel)
+            var header = topLevel[i];
+            var labelName = document.GetLabel(header);
+            if (labelName is null)
                 continue;
+            if (labelName.StartsWith('.'))
+                labelName = owner + labelName;
+            else if (!labelName.Contains('.'))
+                owner = labelName;
 
-            var bodyLines = lines.Skip(startIndex + 1).Take(Math.Max(0, endIndex - startIndex)).ToList();
+            var next = i + 1 < topLevel.Count ? topLevel[i + 1] : null;
+            var endIndex = (next?.Line ?? lines.Length + 1) - 2;
+            while (endIndex >= header.EndLine && (string.IsNullOrWhiteSpace(lines[endIndex]) || lines[endIndex].StartsWith('#')))
+                endIndex--;
+            var startIndex = header.Line - 1;
+            if (!IsGameLabel(labelName))
+                continue;
+            var bodyLines = lines.Skip(header.EndLine).Take(endIndex - header.EndLine + 1).ToList();
             var statementCount = bodyLines.Count(static line =>
             {
                 var trimmed = line.Trim();
@@ -234,29 +183,29 @@ public sealed class RenPyStructureReader
                 endIndex + 1,
                 bodyLines));
 
-            var nextLabelName = GetNextGameLabelName(labelHeaders, i + 1);
+            var nextRuntime = topLevel.Skip(i + 1).FirstOrDefault(statement =>
+                !Regex.IsMatch(statement.Code, @"^(?:define|default|image|screen|init|transform|style|translate)\b"));
+            var nextLabelName = nextRuntime is null ? null : document.GetLabel(nextRuntime);
+            if (nextLabelName?.StartsWith('.') == true)
+                nextLabelName = owner + nextLabelName;
+            var validLines = statements.Skip(statementIndex[header.Start] + 1)
+                .TakeWhile(statement => next is null || statement.Start < next.Start)
+                .Select(statement => statement.Line).ToHashSet();
+            var linkLines = bodyLines.Select((line, index) => validLines.Contains(header.EndLine + index + 1) ? line : "").ToList();
             ParseLinksForLabel(
                 relativePath,
                 labelName,
-                startIndex + 2,
+                header.EndLine + 1,
                 endIndex + 1,
-                bodyLines,
+                linkLines,
                 nextLabelName,
                 screenTargets,
                 localScreenTargets,
+                document.EndsWithTransfer(IndexOf(header), next is null ? statements.Count : IndexOf(next)),
                 links);
-        }
-    }
 
-    private static string? GetNextGameLabelName(IReadOnlyList<(string name, int startIndex)> labelHeaders, int startIndex)
-    {
-        for (var i = startIndex; i < labelHeaders.Count; i++)
-        {
-            if (IsGameLabel(labelHeaders[i].name))
-                return labelHeaders[i].name;
+            int IndexOf(ScriptStatement item) => statementIndex[item.Start];
         }
-
-        return null;
     }
 
     private static Dictionary<string, IReadOnlyList<(string kind, string target)>> BuildPythonFunctionTargets(IReadOnlyList<string> lines)
@@ -324,13 +273,13 @@ public sealed class RenPyStructureReader
         return result;
     }
 
-    private static Dictionary<string, IReadOnlyList<(string kind, string target)>> BuildProjectScreenTargets(IReadOnlyList<string> files)
+    private static Dictionary<string, IReadOnlyList<(string kind, string target)>> BuildProjectScreenTargets(IReadOnlyList<ScriptDocument> files)
     {
         var result = new Dictionary<string, List<(string kind, string target)>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var file in files)
         {
-            var lines = File.ReadAllLines(file);
+            var lines = Regex.Split(file.Text, "\r\n|\r|\n");
             var pythonFunctionTargets = BuildPythonFunctionTargets(lines);
             var screenTargets = BuildScreenTargets(lines, pythonFunctionTargets);
 
@@ -365,6 +314,7 @@ public sealed class RenPyStructureReader
         string? nextLabelName,
         IReadOnlyDictionary<string, IReadOnlyList<(string kind, string target)>> screenTargets,
         IReadOnlyDictionary<string, IReadOnlyList<(string kind, string target)>> localScreenTargets,
+        bool endsWithTransfer,
         List<StructureLinkItem> links)
     {
         int? currentMenuLine = null;
@@ -456,8 +406,10 @@ public sealed class RenPyStructureReader
                 // Jumps inside a menu branch are already captured as the menu choice's target — skip them here.
                 if (!currentMenuLine.HasValue)
                 {
-                    var target = ExtractLinkTarget(jumpMatch);
-                    if (IsGameLabel(target))
+                    var target = QualifyTarget(currentLabel, ExtractLinkTarget(jumpMatch));
+                    if (target == "expression")
+                        links.Add(new StructureLinkItem("dynamic", currentLabel, "", line.Trim(), relativePath, lineNumber));
+                    else if (IsGameLabel(target))
                     {
                         hasExplicitTransfer = true;
                         if (TryGetConditionalContext(conditionStack, indent, out var conditionalContext))
@@ -479,8 +431,10 @@ public sealed class RenPyStructureReader
                 // Calls inside a menu branch are already captured as the menu choice's target — skip them here.
                 if (!currentMenuLine.HasValue)
                 {
-                    var target = ExtractLinkTarget(callMatch);
-                    if (IsGameLabel(target))
+                    var target = QualifyTarget(currentLabel, ExtractLinkTarget(callMatch));
+                    if (target == "expression")
+                        links.Add(new StructureLinkItem("dynamic", currentLabel, "", line.Trim(), relativePath, lineNumber));
+                    else if (IsGameLabel(target))
                     {
                         hasExplicitTransfer = true;
                         if (TryGetConditionalContext(conditionStack, indent, out var conditionalContext))
@@ -522,9 +476,10 @@ public sealed class RenPyStructureReader
                 }
                 else
                 {
-                    foreach (var target in targets)
+                    foreach (var rawTarget in targets)
                     {
-                        if (IsGameLabel(target))
+                        var target = QualifyTarget(currentLabel, rawTarget);
+                        if (target != "expression" && IsGameLabel(target))
                             links.Add(new StructureLinkItem("menu", currentLabel, target, choiceText, relativePath, lineNumber, currentMenuLine ?? lineNumber, menuName: currentMenuName));
                     }
                 }
@@ -538,8 +493,7 @@ public sealed class RenPyStructureReader
             return;
         }
 
-        if (!hasExplicitTransfer
-            && !hasMenu
+        if (!endsWithTransfer
             && !string.IsNullOrWhiteSpace(nextLabelName)
             && IsGameLabel(nextLabelName))
         {
@@ -746,6 +700,9 @@ public sealed class RenPyStructureReader
 
         return targets;
     }
+
+    private static string QualifyTarget(string owner, string target) =>
+        target.StartsWith('.') ? owner.Split('.')[0] + target : target;
 
     private static string ExtractLinkTarget(Match match)
     {

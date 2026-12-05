@@ -1,3 +1,4 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -5,11 +6,13 @@ using Avalonia.Media;
 using Avalonia.Threading;
 using AvaloniaEdit.Document;
 using AvaloniaEdit.Rendering;
+using RenPyVisualScriptMVVM.Modules.Editors.Controls;
+using RenPyVisualScriptMVVM.Modules.Editors.Views;
+using RenPyVisualScriptMVVM.Modules.GraphEditor.Models;
+using RenPyVisualScriptMVVM.Modules.StoryEditor.Models;
 using RenPyVisualScriptMVVM.Modules.StoryEditor.ViewModels;
 using System;
-using System.Collections.Generic;
 using System.ComponentModel;
-using System.IO;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 
@@ -18,31 +21,71 @@ namespace RenPyVisualScriptMVVM.Modules.StoryEditor.Views;
 public partial class StoryTextEditorView : UserControl
 {
     private readonly StoryFragmentHeaderColorizer _fragmentHeaderColorizer = new();
-    private readonly StoryFontTagColorizer _storyFontTagColorizer = new();
-    private readonly StoryFontTagColorizer _sourceFontTagColorizer = new();
+    private readonly StoryRichColorizer _richColorizer = new();
     private StoryTextEditorWindowViewModel? _vm;
     private bool _isSyncingEditorText;
     private bool _isEditorSyncPending;
     private bool _isInitialized;
+    private bool _viewModelSubscribed;
+    private bool _isConfirmingSceneChange;
     private int? _pendingCaretOffset;
     private int _lastCaretOffset;
     private int _lastSelectionStart;
     private int _lastSelectionLength;
+    private bool _compactStoryLayout;
+    private GridLength _storyLabelsWidth = new(270);
 
     public StoryTextEditorView()
     {
         InitializeComponent();
+        GuardedSelectionLayer.Install(StoryTextEditor.TextArea);
+        GuardedSelectionLayer.Install(SourceContextEditor.TextArea);
+        UpdateStoryMode();
+        SizeChanged += (_, args) =>
+        {
+            if (args.NewSize.Width <= 0 || _compactStoryLayout == (args.NewSize.Width < 680))
+                return;
+            _compactStoryLayout = args.NewSize.Width < 680;
+            SetStoryLabelsVisible(!_compactStoryLayout);
+        };
         StoryTextEditor.TextArea.TextView.LineTransformers.Add(_fragmentHeaderColorizer);
-        StoryTextEditor.TextArea.TextView.LineTransformers.Add(_storyFontTagColorizer);
-        SourceContextEditor.TextArea.TextView.LineTransformers.Add(_sourceFontTagColorizer);
+        StoryTextEditor.TextArea.TextView.LineTransformers.Add(_richColorizer);
+        global::AvaloniaEdit.Search.SearchPanel.Install(StoryTextEditor);
+        StoryTextEditor.Document.Changed += OnVisualDocumentChanged;
+        StoryTextEditor.TextArea.SelectionChanged += (_, _) => RefreshFormattingState();
+        SourceContextEditor.TextChanged += (_, _) =>
+        {
+            if (!_isSyncingEditorText)
+            {
+                if (_vm is not null)
+                    _vm.HasPendingSourceDraft = HasSourceDraft();
+                SourceDraftNotice.Text = HasSourceDraft() ? "Apply the markup to use this draft." : "";
+            }
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            UnsubscribeFromViewModel();
+            ReleaseStoryPreview();
+        };
         ApplyVisibleSelectionColors(StoryTextEditor);
         ApplyVisibleSelectionColors(SourceContextEditor);
         AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
         DataContextChanged += OnDataContextChanged;
-        AttachedToVisualTree += async (_, _) => await InitializeViewModelAsync();
+        AttachedToVisualTree += async (_, _) =>
+        {
+            SubscribeToViewModel();
+            SyncStoryNavigation();
+            SyncEditorsFromViewModel();
+            await InitializeViewModelAsync();
+            ScheduleRichPreview();
+        };
         StoryTextEditor.TextArea.AddHandler(KeyDownEvent, OnStoryTextEditorKeyDown, RoutingStrategies.Tunnel);
-        StoryTextEditor.PointerPressed += OnStoryTextEditorPointerPressed;
-        StoryTextEditor.TextChanged += OnStoryTextEditorTextChanged;
+        StoryTextEditor.AddHandler(PointerPressedEvent, OnStoryTextEditorPointerPressed, RoutingStrategies.Tunnel);
+        StoryTextEditor.PointerMoved += (_, args) =>
+        {
+            var special = SpecialAtPointer(args);
+            ToolTip.SetTip(StoryTextEditor, special is { } marker ? DescribeSpecial(marker.Source) : null);
+        };
         StoryTextEditor.TextArea.Caret.PositionChanged += OnStoryTextEditorCaretPositionChanged;
     }
 
@@ -71,22 +114,42 @@ public partial class StoryTextEditorView : UserControl
         Dispatcher.UIThread.Post(RestoreLastEditorPosition, DispatcherPriority.Background);
     }
 
+    private void SubscribeToViewModel()
+    {
+        if (_vm is null || _viewModelSubscribed)
+            return;
+        _vm.PropertyChanged += OnViewModelPropertyChanged;
+        _viewModelSubscribed = true;
+    }
+
+    private void UnsubscribeFromViewModel()
+    {
+        if (_vm is not null && _viewModelSubscribed)
+            _vm.PropertyChanged -= OnViewModelPropertyChanged;
+        _viewModelSubscribed = false;
+    }
+
     private void OnDataContextChanged(object? sender, EventArgs e)
     {
-        if (_vm is not null)
-            _vm.PropertyChanged -= OnViewModelPropertyChanged;
+        UnsubscribeFromViewModel();
 
         _vm = DataContext as StoryTextEditorWindowViewModel;
+        _sourceBaseline = "";
+        _sourceDialogue = null;
+        SetEditorText(SourceContextEditor, "");
+        SyncStoryNavigation();
 
         if (_vm is not null)
         {
-            _vm.PropertyChanged += OnViewModelPropertyChanged;
-            SetColorizerProjectPath(_vm.ProjectPath);
+            SubscribeToViewModel();
+            _richColorizer.ViewModel = _vm;
+            _richColorizer.Fonts.Project = _vm.ProjectPath;
             SyncEditorsFromViewModel();
         }
         else
         {
-            SetColorizerProjectPath(null);
+            _richColorizer.ViewModel = null;
+            _richColorizer.Fonts.Project = null;
             SetEditorText(StoryTextEditor, string.Empty);
             SetEditorText(SourceContextEditor, string.Empty);
         }
@@ -94,21 +157,130 @@ public partial class StoryTextEditorView : UserControl
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(StoryTextEditorWindowViewModel.FullPlainText)
-            or nameof(StoryTextEditorWindowViewModel.FullRawText))
+        if (e.PropertyName is nameof(StoryTextEditorWindowViewModel.SelectedLabel)
+            or nameof(StoryTextEditorWindowViewModel.SelectedRoute))
+            SyncStoryNavigation();
+        if (e.PropertyName == nameof(StoryTextEditorWindowViewModel.ProjectPath))
+        {
+            _sourceBaseline = "";
+            _sourceDialogue = null;
+            SetEditorText(SourceContextEditor, "");
+            ReleaseStoryPreview();
+        }
+        if (e.PropertyName is nameof(StoryTextEditorWindowViewModel.ActiveMarkup)
+            or nameof(StoryTextEditorWindowViewModel.ActiveRichText)
+            or nameof(StoryTextEditorWindowViewModel.ProjectFonts)
+            or nameof(StoryTextEditorWindowViewModel.ActiveSpeakerCode))
+            ScheduleRichPreview();
+        if (e.PropertyName == nameof(StoryTextEditorWindowViewModel.FullPlainText))
         {
             _pendingCaretOffset ??= _vm?.ConsumePendingCaretOffset();
             ScheduleEditorsSyncFromViewModel();
         }
     }
 
-    private void OnStoryTextEditorTextChanged(object? sender, EventArgs e)
+    private void ToggleStoryLabels_OnClick(object? sender, RoutedEventArgs e) =>
+        SetStoryLabelsVisible(!StoryLabelsPanel.IsVisible);
+
+    private void SetStoryLabelsVisible(bool visible)
+    {
+        if (StoryLabelsPanel.IsVisible == visible)
+            return;
+
+        var column = StoryLayout.ColumnDefinitions[0];
+        if (!visible)
+            _storyLabelsWidth = column.Width;
+
+        StoryLabelsPanel.IsVisible = StoryLabelsSplitter.IsVisible = visible;
+        column.MinWidth = visible ? 165 : 0;
+        column.MaxWidth = _compactStoryLayout ? Math.Max(165, Bounds.Width * .46) : double.PositiveInfinity;
+        column.Width = visible ? _storyLabelsWidth : new GridLength(0);
+        StoryLayout.ColumnDefinitions[1].Width = new GridLength(visible ? 8 : 0);
+    }
+
+    private void SyncStoryNavigation()
+    {
+        StoryRoutes.SelectedItem = _vm?.SelectedRoute;
+        StoryLabels.SelectedItem = _vm?.SelectedLabel;
+    }
+
+    private void StoryNavigation_OnSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_vm is not { } vm || sender is not ListBox list || e.AddedItems.Count == 0)
+            return;
+
+        var selection = e.AddedItems[0];
+        if (ReferenceEquals(selection, list == StoryRoutes ? (object?)vm.SelectedRoute : vm.SelectedLabel))
+            return;
+
+        // Wait until Avalonia has finished updating the selection before restoring or replacing it.
+        Dispatcher.UIThread.Post(async () =>
+        {
+            if (_vm == vm && ReferenceEquals(list.SelectedItem, selection))
+                await ChangeStorySceneAsync(vm, selection);
+        });
+    }
+
+    private async Task ChangeStorySceneAsync(StoryTextEditorWindowViewModel vm, object? selection)
+    {
+        if (_isConfirmingSceneChange || vm.IsSavingScene)
+        {
+            SyncStoryNavigation();
+            return;
+        }
+
+        var discard = false;
+        if (vm.HasUnsavedSceneChanges)
+        {
+            SyncStoryNavigation();
+            if (Owner is not { } owner)
+                return;
+
+            var project = vm.ProjectPath;
+            _isConfirmingSceneChange = true;
+            try
+            {
+                var dialog = new SaveChangesDialog("Save changes to the current scene before switching?");
+                var result = await dialog.ShowDialog<SaveChangesDialogResult>(owner);
+                if (_vm != vm || project != vm.ProjectPath || result == SaveChangesDialogResult.Cancel)
+                    return;
+
+                discard = result == SaveChangesDialogResult.DontSave;
+                if (vm.HasPendingSourceDraft)
+                {
+                    if (discard)
+                        DiscardSourceDraft();
+                    else
+                        ApplySourceDraft();
+                }
+
+                if (!discard)
+                {
+                    if (vm.HasPendingSourceDraft || !vm.SaveAllCmd.CanExecute(null))
+                        return;
+                    await vm.SaveAllCmd.ExecuteAsync(null);
+                    if (_vm != vm || project != vm.ProjectPath || vm.HasUnsavedSceneChanges)
+                        return;
+                }
+            }
+            finally
+            {
+                _isConfirmingSceneChange = false;
+            }
+        }
+
+        if (selection is StoryTextLabelItem label)
+            vm.SelectLabel(label, discard);
+        else if (selection is StoryRoute route)
+            vm.SelectRoute(route, discard);
+        SyncStoryNavigation();
+    }
+
+    private void OnVisualDocumentChanged(object? sender, DocumentChangeEventArgs e)
     {
         if (_isSyncingEditorText || _vm is null)
             return;
-
-        _vm.FullPlainText = StoryTextEditor.Text ?? string.Empty;
-        _vm.SetActiveTextOffset(StoryTextEditor.TextArea.Caret.Offset);
+        _vm.ApplyVisualEdit(e.Offset, e.RemovalLength, e.InsertedText.Text);
         StoryTextEditor.TextArea.TextView.Redraw();
     }
 
@@ -124,6 +296,7 @@ public partial class StoryTextEditorView : UserControl
 
         RememberEditorPosition();
         _vm?.SetActiveTextOffset(StoryTextEditor.TextArea.Caret.Offset);
+        RefreshFormattingState();
     }
 
     private void RememberEditorPosition()
@@ -154,7 +327,7 @@ public partial class StoryTextEditorView : UserControl
         if (!currentPoint.Properties.IsRightButtonPressed)
             return;
 
-        ShowStoryFormattingContextMenu();
+        ShowStoryContextMenu(SpecialAtPointer(e));
         e.Handled = true;
     }
 
@@ -165,12 +338,12 @@ public partial class StoryTextEditorView : UserControl
 
         RememberEditorPosition();
         SetEditorText(StoryTextEditor, _vm.FullPlainText);
-        SetEditorText(SourceContextEditor, _vm.FullRawText);
+        SyncSourceMarkup();
         if (!_pendingCaretOffset.HasValue)
             RestoreLastEditorPosition();
 
         StoryTextEditor.TextArea.TextView.Redraw();
-        SourceContextEditor.TextArea.TextView.Redraw();
+        ScheduleRichPreview();
     }
 
     private void ScheduleEditorsSyncFromViewModel()
@@ -217,74 +390,6 @@ public partial class StoryTextEditorView : UserControl
         }
     }
 
-    private void SetColorizerProjectPath(string? projectPath)
-    {
-        _storyFontTagColorizer.ProjectPath = projectPath;
-        _sourceFontTagColorizer.ProjectPath = projectPath;
-    }
-
-    private void ShowStoryFormattingContextMenu()
-    {
-        var hasEditableSelection = StoryTextEditor.SelectionLength > 0
-            && (_vm?.IsEditableTextRange(StoryTextEditor.SelectionStart, StoryTextEditor.SelectionLength) ?? false);
-
-        var formattingMenu = new MenuItem
-        {
-            Header = "Wrap with Ren'Py tag",
-            ItemsSource = new object[]
-            {
-                CreateWrapMenuItem("Bold", "{b}", "{/b}", hasEditableSelection),
-                CreateWrapMenuItem("Italic", "{i}", "{/i}", hasEditableSelection),
-                CreateWrapMenuItem("Underline", "{u}", "{/u}", hasEditableSelection),
-                CreateWrapMenuItem("Strike", "{s}", "{/s}", hasEditableSelection),
-                CreateWrapMenuItem("No-wrap", "{nw}", "", hasEditableSelection),
-                CreateWrapMenuItem("Wait", "{w}", "", hasEditableSelection),
-                CreateWrapMenuItem("Fast", "{fast}", "", hasEditableSelection),
-                CreateWrapMenuItem("Color", "{color=#ffffff}", "{/color}", hasEditableSelection),
-                CreateWrapMenuItem("Size", "{size=+10}", "{/size}", hasEditableSelection),
-                CreateWrapMenuItem("Font", "{font=your_font.ttf}", "{/font}", hasEditableSelection)
-            }
-        };
-
-        var contextMenu = new ContextMenu
-        {
-            ItemsSource = new object[] { formattingMenu }
-        };
-        contextMenu.Open(StoryTextEditor);
-    }
-
-    private MenuItem CreateWrapMenuItem(string header, string prefix, string suffix, bool isEnabled)
-    {
-        var item = new MenuItem
-        {
-            Header = header,
-            IsEnabled = isEnabled
-        };
-
-        item.Click += (_, _) => WrapSelection(prefix, suffix);
-        return item;
-    }
-
-    private void WrapSelection(string prefix, string suffix)
-    {
-        if (StoryTextEditor.Document is null || StoryTextEditor.SelectionLength <= 0)
-            return;
-
-        var start = StoryTextEditor.SelectionStart;
-        var length = StoryTextEditor.SelectionLength;
-        if (!(_vm?.IsEditableTextRange(start, length) ?? false))
-            return;
-
-        var selectedText = (StoryTextEditor.Text ?? string.Empty).Substring(start, length);
-        var wrappedText = prefix + selectedText + suffix;
-
-        StoryTextEditor.Document.Replace(start, length, wrappedText);
-        StoryTextEditor.SelectionStart = start;
-        StoryTextEditor.SelectionLength = wrappedText.Length;
-        StoryTextEditor.TextArea.Caret.Offset = start + wrappedText.Length;
-        StoryTextEditor.Focus();
-    }
-
     private async void OnKeyDown(object? sender, KeyEventArgs e)
     {
         if (IsStoryEditorFocused() && TryHandleStoryEditorKey(e))
@@ -292,6 +397,13 @@ public partial class StoryTextEditorView : UserControl
 
         if (e.Key != Key.S || !e.KeyModifiers.HasFlag(KeyModifiers.Control))
             return;
+
+        if (HasSourceDraft())
+        {
+            e.Handled = true;
+            SourceDraftNotice.Text = "Apply the Source draft before saving.";
+            return;
+        }
 
         if (DataContext is StoryTextEditorWindowViewModel vm && vm.SaveAllCmd.CanExecute(null))
         {
@@ -304,6 +416,14 @@ public partial class StoryTextEditorView : UserControl
     {
         if (_vm is null)
             return false;
+
+        if (e.Handled)
+            return true;
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && HandleFormattingKey(e))
+        {
+            e.Handled = true;
+            return true;
+        }
 
         if (e.Key == Key.Enter && e.KeyModifiers.HasFlag(KeyModifiers.Shift))
         {
@@ -380,203 +500,4 @@ public sealed class StoryFragmentHeaderColorizer : DocumentColorizingTransformer
             element.TextRunProperties.SetTypeface(new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold));
         });
     }
-}
-
-public sealed class StoryFontTagColorizer : DocumentColorizingTransformer
-{
-    private static readonly Regex FontTagRegex = new(
-        @"\{font=(?<font>[^{}\r\n]+)\}|\{/font\}",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-    private readonly Dictionary<string, Typeface?> _typefaceCache = new(StringComparer.OrdinalIgnoreCase);
-    private string? _projectPath;
-
-    public string? ProjectPath
-    {
-        get => _projectPath;
-        set
-        {
-            if (string.Equals(_projectPath, value, StringComparison.OrdinalIgnoreCase))
-                return;
-
-            _projectPath = value;
-            _typefaceCache.Clear();
-        }
-    }
-
-    protected override void ColorizeLine(DocumentLine line)
-    {
-        if (CurrentContext?.Document is null)
-            return;
-
-        var lineText = CurrentContext.Document.GetText(line);
-        if (string.IsNullOrWhiteSpace(lineText))
-            return;
-
-        var stack = new Stack<FontScope>();
-        foreach (Match match in FontTagRegex.Matches(lineText))
-        {
-            if (!match.Success)
-                continue;
-
-            if (match.Groups["font"].Success)
-            {
-                stack.Push(new FontScope(match.Groups["font"].Value, match.Index + match.Length));
-                continue;
-            }
-
-            if (stack.Count == 0)
-                continue;
-
-            var scope = stack.Pop();
-            ApplyFont(line, scope.FontName, scope.StartIndex, match.Index);
-        }
-
-        while (stack.Count > 0)
-        {
-            var scope = stack.Pop();
-            ApplyFont(line, scope.FontName, scope.StartIndex, lineText.Length);
-        }
-    }
-
-    private void ApplyFont(DocumentLine line, string fontName, int startIndex, int endIndex)
-    {
-        if (endIndex <= startIndex)
-            return;
-
-        var typeface = ResolveTypeface(fontName);
-        if (!typeface.HasValue)
-            return;
-
-        var startOffset = line.Offset + startIndex;
-        var endOffset = line.Offset + endIndex;
-        ChangeLinePart(startOffset, endOffset, element =>
-        {
-            element.TextRunProperties.SetTypeface(typeface.Value);
-        });
-    }
-
-    private Typeface? ResolveTypeface(string fontName)
-    {
-        var normalized = NormalizeFontName(fontName);
-        if (string.IsNullOrWhiteSpace(normalized))
-            return null;
-
-        if (_typefaceCache.TryGetValue(normalized, out var cachedTypeface))
-            return cachedTypeface;
-
-        var typeface = TryCreateTypeface(normalized);
-        _typefaceCache[normalized] = typeface;
-        return typeface;
-    }
-
-    private Typeface? TryCreateTypeface(string fontName)
-    {
-        foreach (var family in BuildFontFamilyCandidates(fontName))
-        {
-            var typeface = new Typeface(family);
-            if (FontManager.Current.TryGetGlyphTypeface(typeface, out _))
-                return typeface;
-        }
-
-        return null;
-    }
-
-    private IEnumerable<FontFamily> BuildFontFamilyCandidates(string fontName)
-    {
-        if (TryResolveFontFile(fontName, out var fontFilePath))
-        {
-            var familyName = Path.GetFileNameWithoutExtension(fontFilePath);
-            var directory = Path.GetDirectoryName(fontFilePath);
-            if (!string.IsNullOrWhiteSpace(directory) && !string.IsNullOrWhiteSpace(familyName))
-            {
-                var baseUri = new Uri(AppendDirectorySeparator(directory));
-                yield return new FontFamily(baseUri, $"{Path.GetFileName(fontFilePath)}#{familyName}");
-                yield return new FontFamily(baseUri, $"./{Path.GetFileName(fontFilePath)}#{familyName}");
-            }
-
-            if (!string.IsNullOrWhiteSpace(familyName))
-                yield return new FontFamily(familyName);
-        }
-
-        yield return new FontFamily(fontName);
-
-        var nameFromPath = Path.GetFileNameWithoutExtension(fontName);
-        if (!string.IsNullOrWhiteSpace(nameFromPath)
-            && !string.Equals(nameFromPath, fontName, StringComparison.OrdinalIgnoreCase))
-        {
-            yield return new FontFamily(nameFromPath);
-        }
-    }
-
-    private bool TryResolveFontFile(string fontName, out string fontFilePath)
-    {
-        fontFilePath = string.Empty;
-        if (string.IsNullOrWhiteSpace(fontName) || !IsFontFileName(fontName))
-            return false;
-
-        var candidates = new List<string>();
-        if (Path.IsPathRooted(fontName))
-            candidates.Add(fontName);
-        else if (!string.IsNullOrWhiteSpace(ProjectPath))
-        {
-            candidates.Add(Path.Combine(ProjectPath, fontName));
-            candidates.Add(Path.Combine(ProjectPath, "game", fontName));
-        }
-
-        foreach (var candidate in candidates)
-        {
-            try
-            {
-                var fullPath = Path.GetFullPath(candidate);
-                if (File.Exists(fullPath))
-                {
-                    fontFilePath = fullPath;
-                    return true;
-                }
-            }
-            catch
-            {
-            }
-        }
-
-        return false;
-    }
-
-    private static bool IsFontFileName(string fontName)
-    {
-        var extension = Path.GetExtension(fontName);
-        return extension.Equals(".ttf", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".otf", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".ttc", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".woff", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".woff2", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string NormalizeFontName(string fontName)
-    {
-        var trimmed = fontName.Trim();
-        if (trimmed.Length >= 2
-            && ((trimmed[0] == '"' && trimmed[^1] == '"')
-                || (trimmed[0] == '\'' && trimmed[^1] == '\'')))
-        {
-            return trimmed[1..^1].Trim();
-        }
-
-        return trimmed;
-    }
-
-    private static string AppendDirectorySeparator(string directory)
-    {
-        var fullPath = Path.GetFullPath(directory);
-        if (!fullPath.EndsWith(Path.DirectorySeparatorChar)
-            && !fullPath.EndsWith(Path.AltDirectorySeparatorChar))
-        {
-            fullPath += Path.DirectorySeparatorChar;
-        }
-
-        return fullPath;
-    }
-
-    private readonly record struct FontScope(string FontName, int StartIndex);
 }

@@ -6,27 +6,29 @@
         Height="170"
         CanResize="False"
         WindowStartupLocation="CenterOwner"
-        Background="#1e1e1e">
+        Background="{DynamicResource WorkbenchBackground}">
 
   <DockPanel>
   <views:CustomTitleBar DockPanel.Dock="Top"/>
-  <StackPanel Margin="16" Spacing="10">
+  <Grid Margin="16" RowDefinitions="*,Auto" RowSpacing="10">
+    <ScrollViewer>
     <TextBlock x:Name="MessageTextBlock"
                TextWrapping="Wrap"
-               Foreground="#d6d6d6"/>
+               Foreground="{DynamicResource WorkbenchText}"/>
+    </ScrollViewer>
 
-    <StackPanel Orientation="Horizontal"
+    <StackPanel Grid.Row="1" Orientation="Horizontal"
                 Spacing="8"
                 HorizontalAlignment="Right">
       <Button Content="Cancel"
               Width="90"
               IsCancel="True"
               Click="Cancel_OnClick"/>
-      <Button x:Name="ConfirmButton"
+      <Button Classes="primary" x:Name="ConfirmButton"
               Width="90"
               IsDefault="True"
               Click="Confirm_OnClick"/>
     </StackPanel>
-  </StackPanel>
+  </Grid>
   </DockPanel>
 </Window>

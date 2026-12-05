@@ -1,4 +1,5 @@
-﻿using Avalonia;
+using RenPyVisualScriptMVVM.Modules.GraphEditor.Services;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Controls.Primitives;
@@ -21,7 +22,7 @@ using System.Text.RegularExpressions;
 
 namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 {
-    public class GraphCanvas : Canvas
+    public partial class GraphCanvas : Canvas
     {
         public List<Node> Nodes { get; } = new();
         public List<Edge> Edges { get; } = new();
@@ -32,6 +33,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
         private Node? _draggingNode;
         private Point _dragOffset;
+        private Point _nodePressScreen;
         private GraphNote? _draggingNote;
         private Point _noteDragOffset;
         private bool _isPanning;
@@ -39,6 +41,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         private Point _panStartOffset;
         private Node? _lineStartNode;
         private ConnectorPosition? _lineStartConnector;
+        private Vector _linePortOffset;
         private Path? _tempLine;
         private Node? _selectedNode;
         private GraphNote? _selectedNote;
@@ -55,20 +58,21 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         private readonly HashSet<Node> _loopNodesWithEndBranch = new();
         private ContextMenu? _activeContextMenu;
         private Point _viewportOffset = new(0, 0);
+        private const double MinimumZoom = .05;
         private double _viewportScale = 1.0;
         private Bitmap? _tipsBitmap;
+        private GridBackdrop? _gridBackdrop;
         private Rect _viewportScreenRect;
         private Node? _primaryRootNode;
         private HashSet<Node> _reachableNodes = new();
         private HashSet<Node> _nodesWithSelfLoop = new();
         private HashSet<Node> _nodesWithOutgoingEdges = new();
-        private Dictionary<Node, int> _nodeIndexMap = new();
         private bool _isViewportNavigating;
         private readonly DispatcherTimer _viewportNavigationTimer;
         private readonly DispatcherTimer _viewportRenderTimer;
         private bool _viewportRebuildPending;
         private string? _highlightedRouteName;
-        private HashSet<string> _highlightedRouteNodeTitles = new(StringComparer.OrdinalIgnoreCase);
+        private HashSet<string> _highlightedRouteNodeTitles = new(StringComparer.Ordinal);
 
         private readonly Dictionary<Edge, (ConnectorPosition start, ConnectorPosition end)> _edgeConnectorMap = new();
         private static readonly Regex ValidLabelRegex = new("^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.Compiled);
@@ -104,6 +108,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 if (value != null)
                 {
                     _selectedNode = null;
+                    _selectedNodes.Clear();
                     _selectedNote = null;
                 }
                 SelectionChanged?.Invoke(this, EventArgs.Empty);
@@ -113,10 +118,29 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
         public GraphCanvas()
         {
-            Background = new SolidColorBrush(Color.Parse("#121314"));
+            SizeChanged += (_, _) => RebuildChildren();
             PointerPressed += OnPointerPressed;
             PointerMoved += OnPointerMoved;
+            PointerExited += (_, _) =>
+            {
+                if (_dragRegion is null)
+                    ClearRegionCursor();
+            };
             PointerReleased += OnPointerReleased;
+            PointerCaptureLost += (_, e) =>
+            {
+                if (e.Source != this)
+                    return;
+                if (_draggingNode is not null || _dragRegion is not null)
+                    CancelFileDrag();
+                _isPanning = false;
+                _draggingNote = null;
+            };
+            DetachedFromVisualTree += (_, _) =>
+            {
+                _viewportNavigationTimer?.Stop();
+                _viewportRenderTimer?.Stop();
+            };
             PointerWheelChanged += OnPointerWheelChanged;
             Focusable = true;
             KeyDown += OnKeyDown;
@@ -169,10 +193,22 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         public void RebuildChildren()
         {
             EnsureEdgeConnectorMappings();
+            RefreshStoryVisibility();
             RefreshRenderState();
+            PrepareConnectionDisplay();
             Children.Clear();
+            if (ShowGrid)
+            {
+                _gridBackdrop ??= new GridBackdrop(this) { IsHitTestVisible = false };
+                _gridBackdrop.Width = Bounds.Width;
+                _gridBackdrop.Height = Bounds.Height;
+                _gridBackdrop.InvalidateVisual();
+                Children.Add(_gridBackdrop);
+            }
 
-            DrawBackgroundImage();
+            if (_shownNodes.Count == 0)
+                DrawBackgroundImage();
+            DrawRegions();
             DrawEdges();
             DrawTempLine();
             DrawNotes();
@@ -194,8 +230,75 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         public void ApplyViewport(double offsetX, double offsetY, double scale)
         {
             _viewportOffset = new Point(offsetX, offsetY);
-            _viewportScale = Math.Clamp(scale, 0.25, 3.0);
+            SetAndRaise(ViewportZoomProperty, ref _viewportScale, Math.Clamp(scale, MinimumZoom, 3.0));
             RebuildChildren();
+        }
+
+        public static readonly DirectProperty<GraphCanvas, double> ViewportZoomProperty =
+            AvaloniaProperty.RegisterDirect<GraphCanvas, double>(nameof(ViewportZoom), canvas => canvas.ViewportZoom);
+
+        public double ViewportZoom => _viewportScale;
+        public bool ShowGrid { get; set; } = true;
+        private sealed class GridBackdrop(GraphCanvas canvas) : Control
+        {
+            private static readonly IBrush Fallback = new SolidColorBrush(Color.Parse("#343841"));
+
+            public override void Render(DrawingContext context)
+            {
+                var spacing = 24 * canvas._viewportScale;
+                while (spacing < 15)
+                    spacing *= 2;
+                var brush = canvas.TryFindResource("WorkbenchGrid", out var resource) && resource is IBrush themed
+                    ? themed : Fallback;
+                var offset = canvas._viewportOffset;
+                var firstX = (offset.X % spacing + spacing) % spacing;
+                var firstY = (offset.Y % spacing + spacing) % spacing;
+                for (var y = firstY; y < Bounds.Height; y += spacing)
+                    for (var x = firstX; x < Bounds.Width; x += spacing)
+                        context.DrawEllipse(brush, null, new Point(x, y), 0.8, 0.8);
+            }
+        }
+
+        public void SetCenteredZoom(double zoom)
+        {
+            var center = new Point(Bounds.Width / 2, Bounds.Height / 2);
+            var world = ToWorld(center);
+            zoom = Math.Clamp(zoom, MinimumZoom, 3.0);
+            ApplyViewport(center.X - world.X * zoom, center.Y - world.Y * zoom, zoom);
+        }
+
+        public void FitNodes()
+        {
+            RefreshStoryVisibility();
+            if (_shownNodes.Count == 0)
+                return;
+            var left = _shownNodes.Min(node => node.X - node.Size.Width / 2);
+            var right = _shownNodes.Max(node => node.X + node.Size.Width / 2);
+            var top = _shownNodes.Min(node => node.Y - node.Size.Height / 2);
+            var bottom = _shownNodes.Max(node => node.Y + node.Size.Height / 2);
+            var scale = Math.Clamp(Math.Min(Bounds.Width / (right - left + 200),
+                Bounds.Height / (bottom - top + 150)), MinimumZoom, 1);
+            ApplyViewport((Bounds.Width - (left + right) * scale) / 2,
+                (Bounds.Height - (top + bottom) * scale) / 2, scale);
+        }
+
+        public void FitStory()
+        {
+            FitNodes();
+            if (ViewportZoom >= .55 || GetPrimaryRootNode() is not { } start)
+                return;
+            const double readingScale = .72;
+            ApplyViewport(Math.Min(210, Bounds.Width * .23) - start.X * readingScale,
+                Math.Min(170, Bounds.Height * .28) - start.Y * readingScale, readingScale);
+        }
+
+        public void FocusEntryPoint()
+        {
+            if (GetPrimaryRootNode() is { } root)
+            {
+                SelectedNode = root;
+                FocusWorldPoint(root.Position);
+            }
         }
 
         private void DrawBackgroundImage()
@@ -239,56 +342,46 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
         private void DrawEdges()
         {
-            foreach (var edge in Edges)
+            var focus = _selectedNodes.Count > 0 || _selectedEdge is not null || IsRouteHighlightActive;
+            foreach (var (edge, route) in _drawnEdges.OrderBy(pair => pair.Key == _selectedEdge ||
+                         _selectedNodes.Contains(pair.Key.Start) || _selectedNodes.Contains(pair.Key.End)))
             {
-                var isDimmed = IsRouteHighlightActive && (!IsNodeInHighlightedRoute(edge.Start) || !IsNodeInHighlightedRoute(edge.End));
-                var isSelected = edge == _selectedEdge;
-                var edgeBrush = isSelected
-                    ? new SolidColorBrush(Color.Parse("#FFD166"))
-                    : isDimmed ? new SolidColorBrush(Color.FromArgb(60, 150, 150, 150)) : GetEdgeBrush(edge.Start);
-                var edgeThickness = isSelected ? 3 : isDimmed ? 1 : 2;
-                var hitThickness = Math.Max(12, edgeThickness * 5);
-
-                if (edge.Start == edge.End)
-                {
-                    var loopPoints = GetSelfLoopPoints(edge.Start);
-                    if (loopPoints.Count < 2)
-                        continue;
-
-                    AddEdgePath(loopPoints, edge, edgeBrush, edgeThickness, hitThickness);
-                    DrawArrow(loopPoints[^1], loopPoints[^2], edgeBrush, edgeThickness);
-                    continue;
-                }
-
-                var hasConnectorPair = _edgeConnectorMap.TryGetValue(edge, out var connectorPair);
-                var startConnector = hasConnectorPair ? connectorPair.start : ConnectorPosition.Right;
-                var endConnector = hasConnectorPair ? connectorPair.end : ConnectorPosition.Left;
-                var points = GetManhattanPoints(edge, startConnector, endConnector);
+                var points = route.Select(ToScreen).ToList();
                 if (points.Count < 2 || !IsPolylineVisible(points))
-                {
                     continue;
-                }
 
-                AddEdgePath(points, edge, edgeBrush, edgeThickness, hitThickness);
-                DrawArrow(points.Last(), points[points.Count - 2], edgeBrush, edgeThickness);
+                var selected = edge == _selectedEdge;
+                var touchesSelection = _selectedNodes.Contains(edge.Start) || _selectedNodes.Contains(edge.End);
+                var onRoute = IsRouteHighlightActive && IsNodeInHighlightedRoute(edge.Start) && IsNodeInHighlightedRoute(edge.End);
+                var dimmed = focus && !selected && !touchesSelection && !onRoute;
+                var brush = selected ? SelectedEdgeBrush : dimmed ? DimmedEdgeBrush : GetEdgeBrush(edge);
+                var thickness = selected || touchesSelection ? 2.8 : dimmed ? 1.2 : 1.8;
+                Vector approach = points[^1] - points[^2];
+                if (approach.Length > 0)
+                    points[^1] -= approach / approach.Length * Math.Min(approach.Length / 3, 6 * _viewportScale);
+                AddEdgePath(points, edge, brush, thickness);
+                DrawArrow(edge, points[^1], points[^2], brush, thickness);
             }
         }
 
-        private void AddEdgePath(List<Point> points, Edge edge, IBrush edgeBrush, double edgeThickness, double hitThickness)
+        private void AddEdgePath(List<Point> points, Edge edge, IBrush edgeBrush, double thickness)
         {
+            var radius = Math.Min(10, 10 * _viewportScale);
             if (!_isViewportNavigating)
             {
-                var hitPath = CreateRoundedPath(points, 10, Brushes.Transparent, hitThickness);
+                var hitPath = CreateRoundedPath(points, radius, Brushes.Transparent, Math.Max(8, thickness * 3));
                 hitPath.DataContext = edge;
-                hitPath.IsHitTestVisible = true;
                 hitPath.PointerPressed += OnEdgePointerPressed;
+                ToolTip.SetTip(hitPath, edge.SourceLink?.Description ?? $"{edge.Start.Title} \u2192 {edge.End.Title}");
                 Children.Add(hitPath);
             }
 
-            var visiblePath = CreateRoundedPath(points, 10, edgeBrush, edgeThickness);
-            visiblePath.DataContext = edge;
-            visiblePath.IsHitTestVisible = false;
-            Children.Add(visiblePath);
+            var path = CreateRoundedPath(points, radius, edgeBrush, thickness);
+            path.IsHitTestVisible = false;
+            path.DataContext = edge;
+            if ((ShowAllConnections || edge == _selectedEdge) && edge.End.X <= edge.Start.X)
+                path.StrokeDashArray = ReturnDash;
+            Children.Add(path);
         }
 
         private void DrawTempLine()
@@ -299,7 +392,12 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
         private void DrawNodes()
         {
-            foreach (var node in Nodes)
+            var ports = _drawnEdges.Where(pair => pair.Value.Length >= 2).SelectMany(pair => new[]
+            {
+                new WirePort(pair.Key.Start, pair.Value[0], pair.Key, false),
+                new WirePort(pair.Key.End, pair.Value[^1], pair.Key, true)
+            }).ToLookup(port => port.Node);
+            foreach (var node in _shownNodes)
             {
                 if (!IsNodeVisible(node))
                 {
@@ -307,7 +405,8 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 }
 
                 DrawNode(node);
-                DrawNodeConnectors(node);
+                DrawNodeConnectors(node, ports[node]);
+                DrawConnectionBadges(node);
             }
         }
 
@@ -358,15 +457,20 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             SetTop(textBlock, noteTop + 8 * _viewportScale);
         }
 
+        private static readonly IBrush NodeSurface = Brush.Parse("#282D35");
+        private static readonly IBrush NodeHeader = Brush.Parse("#30353E");
+        private static readonly IBrush NodeOutline = Brush.Parse("#45484E");
+        private static readonly IBrush NodeSelected = Brush.Parse("#70B9F4");
+
         private IBrush GetNodeFill(Node node)
         {
             if (node.IsScreenConnector || node.IsMenuConnector)
                 return node.Background ?? new SolidColorBrush(Color.Parse("#2C3E50"));
 
-            if (node.ImageBackground is not null)
-                return node.ImageBackground;
+            if (node.ImageBackground is { } image && !ReferenceEquals(image, Node.CreatePlaceholderImageBrush()))
+                return image;
 
-            return Node.CreatePlaceholderImageBrush();
+            return NodeSurface;
         }
 
         private void DrawNode(Node node)
@@ -378,7 +482,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             }
 
             var isDimmed = IsRouteHighlightActive && !IsNodeInHighlightedRoute(node);
-            var titleBarHeight = 24 * _viewportScale;
+            var titleBarHeight = 29 * _viewportScale;
             var cornerRadius = 6 * _viewportScale;
             var screenCenter = ToScreen(node.Position);
             var nodeWidth = node.Size.Width * _viewportScale;
@@ -395,8 +499,8 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 Fill = GetNodeFill(node),
                 RadiusX = cornerRadius,
                 RadiusY = cornerRadius,
-                Stroke = _selectedNodes.Contains(node) ? Brushes.Black : null,
-                StrokeThickness = _selectedNodes.Contains(node) ? 2 : 0,
+                Stroke = _selectedNodes.Contains(node) ? NodeSelected : NodeOutline,
+                StrokeThickness = _selectedNodes.Contains(node) ? 2 : 1,
                 Opacity = isDimmed ? 0.22 : 1
             };
 
@@ -414,10 +518,11 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             var textBlock = new TextBlock
             {
                 Text = node.Title,
-                Width = nodeWidth,
+                Width = Math.Max(1, nodeWidth - (warningMessage is null ? 26 : 42) * _viewportScale),
                 FontSize = 14 * _viewportScale,
-                FontWeight = FontWeight.Bold,
-                TextAlignment = TextAlignment.Center,
+                FontWeight = FontWeight.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextAlignment = TextAlignment.Left,
                 Foreground = isDimmed ? new SolidColorBrush(Color.FromArgb(150, 255, 255, 255)) : Brushes.White,
                 IsHitTestVisible = false
             };
@@ -428,6 +533,34 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             rect.DataContext = node;
             titleBar.DataContext = node;
             textBlock.DataContext = node;
+
+            if (ReferenceEquals(rect.Fill, NodeSurface) && _viewportScale >= 0.55 && _renamingNode != node)
+            {
+                var statementCount = node.BodyLines.Count(line => !string.IsNullOrWhiteSpace(line) && !line.TrimStart().StartsWith('#'));
+                var summary = new TextBlock
+                {
+                    Text = node.OriginalName is null ? "New label" : statementCount == 1 ? "1 statement" : $"{statementCount} statements",
+                    Foreground = Brushes.LightGray, FontSize = 12 * _viewportScale,
+                    IsHitTestVisible = false, Opacity = isDimmed ? .35 : 1
+                };
+                var firstLine = node.BodyLines.Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0 && !line.StartsWith('#'));
+                if (firstLine is not null)
+                {
+                    var preview = new TextBlock
+                    {
+                        Text = firstLine, Width = Math.Max(1, nodeWidth - 30 * _viewportScale),
+                        FontSize = 12 * _viewportScale, Foreground = Brushes.WhiteSmoke,
+                        TextTrimming = TextTrimming.CharacterEllipsis, IsHitTestVisible = false,
+                        Opacity = isDimmed ? .35 : 1
+                    };
+                    SetLeft(preview, nodeLeft + 14 * _viewportScale);
+                    SetTop(preview, nodeTop + titleBarHeight + 6 * _viewportScale);
+                    Children.Add(preview);
+                }
+                SetLeft(summary, nodeLeft + 14 * _viewportScale);
+                SetTop(summary, nodeTop + titleBarHeight + (firstLine is null ? 9 : 26) * _viewportScale);
+                Children.Add(summary);
+            }
 
             SetLeft(rect, nodeLeft);
             SetTop(rect, nodeTop);
@@ -478,8 +611,8 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             else
             {
                 Children.Add(textBlock);
-                SetLeft(textBlock, nodeLeft);
-                SetTop(textBlock, nodeTop + 3 * _viewportScale);
+                SetLeft(textBlock, nodeLeft + 14 * _viewportScale);
+                SetTop(textBlock, nodeTop + 5 * _viewportScale);
             }
 
             if (warningMessage != null)
@@ -498,48 +631,56 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             }
         }
 
-        private void DrawNodeConnectors(Node node)
+        private readonly record struct WirePort(Node Node, Point Point, Edge Edge, bool Incoming);
+
+        private void DrawNodeConnectors(Node node, IEnumerable<WirePort> ports)
         {
-            if (_isViewportNavigating)
+            var ends = ports.ToArray();
+            foreach (var port in ends)
             {
-                return;
+                var side = port.Point.X == node.LeftPoint.X ? ConnectorPosition.Left :
+                    port.Point.X == node.RightPoint.X ? ConnectorPosition.Right : (ConnectorPosition?)null;
+                var neighbors = ends.Where(other => other != port)
+                    .Select(other => Distance(other.Point, port.Point)).DefaultIfEmpty(20).Min();
+                DrawPort(port.Point, Math.Min(7, neighbors * .7), side, port);
+            }
+            if (!_isViewportNavigating && !IsDerivedNode(node))
+            {
+                if (!ends.Any(port => port.Point.X == node.LeftPoint.X))
+                    DrawPort(node.LeftPoint, 6, ConnectorPosition.Left, null);
+                if (!ends.Any(port => port.Point.X == node.RightPoint.X))
+                    DrawPort(node.RightPoint, 6, ConnectorPosition.Right, null);
             }
 
-            foreach (ConnectorPosition position in Enum.GetValues(typeof(ConnectorPosition)))
+            void DrawPort(Point world, double diameter, ConnectorPosition? side, WirePort? port)
             {
-                var connectorPoint = GetConnectorPoint(node, position);
-                var ellipse = CreateConnectorEllipse(node, position, connectorPoint);
-                Children.Add(ellipse);
-
-                SetLeft(ellipse, connectorPoint.X - ellipse.Width / 2);
-                SetTop(ellipse, connectorPoint.Y - ellipse.Height / 2);
+                var center = ToScreen(world);
+                var size = diameter * _viewportScale;
+                var brush = port is { } wire ? GetEdgeBrush(wire.Edge) : NodeOutline;
+                var dot = new Ellipse
+                {
+                    Width = size, Height = size, StrokeThickness = Math.Min(size / 3, 1.4 * _viewportScale),
+                    Stroke = brush, Fill = port is { Incoming: false } ? brush : NodeSurface,
+                    DataContext = port?.Edge, IsHitTestVisible = false
+                };
+                SetLeft(dot, center.X - size / 2);
+                SetTop(dot, center.Y - size / 2);
+                Children.Add(dot);
+                if (_isViewportNavigating || side is null || IsDerivedNode(node))
+                    return;
+                var hitSize = Math.Max(size, Math.Min(14, diameter * 2) * _viewportScale);
+                var hit = new Rectangle
+                {
+                    Width = hitSize, Height = hitSize, Fill = Brushes.Transparent,
+                    DataContext = (node, side.Value, (Vector)(world - node.Position))
+                };
+                hit.PointerPressed += OnConnectorPressed;
+                if (port is { } endpoint)
+                    ToolTip.SetTip(hit, $"{endpoint.Edge.Start.Title} → {endpoint.Edge.End.Title}");
+                SetLeft(hit, center.X - hitSize / 2);
+                SetTop(hit, center.Y - hitSize / 2);
+                Children.Add(hit);
             }
-        }
-
-        private Rectangle CreateConnectorEllipse(Node node, ConnectorPosition position, Point connectorPoint)
-        {
-            var ellipse = new Rectangle
-            {
-                Width = 12 * _viewportScale,
-                Height = 18 * _viewportScale,
-                RadiusX = 6 * _viewportScale,
-                RadiusY = 6 * _viewportScale,
-                Fill = new SolidColorBrush(Color.Parse("#6FCF97")),
-                Stroke = new SolidColorBrush(Color.Parse("#244131")),
-                StrokeThickness = 1,
-                IsHitTestVisible = true
-            };
-
-            if (_lineStartNode == node && _lineStartConnector == position)
-            {
-                ellipse.Fill = Brushes.Orange;
-                ellipse.Stroke = Brushes.SaddleBrown;
-            }
-
-            ellipse.DataContext = (node, position);
-            ellipse.PointerPressed += OnConnectorPressed;
-
-            return ellipse;
         }
 
         private void DrawConnectorNode(Node node)
@@ -603,7 +744,8 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
             Children.Add(rect);
             Children.Add(textBlock);
-            Children.Add(badge);
+            if (!HasConnectionBadges(node))
+                Children.Add(badge);
 
             rect.DataContext = node;
             textBlock.DataContext = node;
@@ -613,7 +755,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             SetLeft(rect, nodeLeft);
             SetTop(rect, nodeTop);
             SetLeft(textBlock, nodeLeft + 6 * _viewportScale);
-            SetTop(textBlock, nodeTop + 14 * _viewportScale);
+            SetTop(textBlock, nodeTop + (HasConnectionBadges(node) ? 7 : 14) * _viewportScale);
             SetLeft(badge, nodeLeft + (nodeWidth - 64 * _viewportScale) / 2);
             SetTop(badge, nodeTop + nodeHeight - 16 * _viewportScale);
         }
@@ -696,65 +838,29 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             return _nodesWithOutgoingEdges.Contains(node) || _loopNodesWithEndBranch.Contains(node);
         }
 
-        private IBrush GetEdgeBrush(Node node)
+        private static readonly IBrush SelectedEdgeBrush = Brush.Parse("#FFD166");
+        private static readonly IBrush DimmedEdgeBrush = new SolidColorBrush(Color.FromArgb(70, 143, 158, 177));
+        private static readonly IBrush JumpEdgeBrush = Brush.Parse("#82A9CA");
+        private static readonly IBrush BranchEdgeBrush = Brush.Parse("#D6B77B");
+        private static readonly IBrush CallEdgeBrush = Brush.Parse("#B2A1D7");
+        private static readonly IBrush NextEdgeBrush = Brush.Parse("#8ABBA8");
+        private static readonly Avalonia.Collections.AvaloniaList<double> ReturnDash = new() { 4, 3 };
+
+        private static IBrush GetEdgeBrush(Edge edge) => edge.SourceLink?.Kind switch
         {
-            var nodeIndex = _nodeIndexMap.TryGetValue(node, out var index) ? index : 0;
-            var hue = (nodeIndex * 137.508) % 360;
-            return new SolidColorBrush(ColorFromHsv(hue, 0.78, 0.95));
-        }
-
-        private Color ColorFromHsv(double hue, double saturation, double value)
-        {
-            var chroma = value * saturation;
-            var x = chroma * (1 - Math.Abs((hue / 60.0 % 2) - 1));
-            var match = value - chroma;
-
-            double red = 0;
-            double green = 0;
-            double blue = 0;
-
-            if (hue < 60)
-            {
-                red = chroma;
-                green = x;
-            }
-            else if (hue < 120)
-            {
-                red = x;
-                green = chroma;
-            }
-            else if (hue < 180)
-            {
-                green = chroma;
-                blue = x;
-            }
-            else if (hue < 240)
-            {
-                green = x;
-                blue = chroma;
-            }
-            else if (hue < 300)
-            {
-                red = x;
-                blue = chroma;
-            }
-            else
-            {
-                red = chroma;
-                blue = x;
-            }
-
-            return Color.FromRgb(
-                (byte)Math.Round((red + match) * 255),
-                (byte)Math.Round((green + match) * 255),
-                (byte)Math.Round((blue + match) * 255));
-        }
+            "menu" or "branch" => BranchEdgeBrush,
+            "call" => CallEdgeBrush,
+            "fallthrough" => NextEdgeBrush,
+            _ when edge.Start.IsMenuConnector || edge.End.IsMenuConnector => BranchEdgeBrush,
+            _ when edge.Start.IsScreenConnector || edge.End.IsScreenConnector => CallEdgeBrush,
+            _ => JumpEdgeBrush
+        };
 
         private IBrush GetTitleBarBrush(string? warningMessage)
         {
             if (warningMessage == null)
             {
-                return new SolidColorBrush(Color.FromArgb(185, 0, 0, 0));
+                return NodeHeader;
             }
 
             if (warningMessage.Contains("не имеет выхода"))
@@ -930,6 +1036,8 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             }
 
             var currentPoint = e.GetCurrentPoint(this);
+            if (HitTestEdge(ToWorld(currentPoint.Position), out var closest))
+                edge = closest!;
             SelectedEdge = edge;
 
             if (currentPoint.Properties.IsRightButtonPressed)
@@ -979,15 +1087,13 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 return;
             }
 
-            if (e.KeyModifiers.HasFlag(KeyModifiers.Shift) && pointerPoint.Properties.IsLeftButtonPressed)
-            {
-                ClearGraph();
+            if (pointerPoint.Properties.IsLeftButtonPressed && BeginRegionDrag(point, e.Pointer))
                 return;
-            }
 
             if (pointerPoint.Properties.IsMiddleButtonPressed)
             {
                 StartMiddleButtonInteraction(point, e.GetPosition(this));
+                e.Pointer.Capture(this);
                 return;
             }
 
@@ -997,7 +1103,11 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 {
                     if (HitTestNode(point, out var existingNode) && existingNode != null)
                     {
-                        NavigateToNodeDeclaration(existingNode);
+                        if (!IsDerivedNode(existingNode) && point.Y <= existingNode.UpPoint.Y + 29)
+                            BeginInlineRename(existingNode);
+                        else
+                            NavigateToNodeDeclaration(existingNode);
+                        e.Handled = true;
                         return;
                     }
 
@@ -1015,6 +1125,13 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 }
 
                 HandleLeftClick(point, e.KeyModifiers);
+                if (!e.KeyModifiers.HasFlag(KeyModifiers.Control) && _lineStartNode is null &&
+                    HitTestNode(point, out var node) && node is not null)
+                {
+                    BeginNodeDrag(node, point, pointerPoint.Position);
+                    e.Pointer.Capture(this);
+                    e.Handled = true;
+                }
             }
         }
 
@@ -1095,7 +1212,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             {
                 SelectedNode = null;
                 SelectedEdge = null;
-                AddNewNode(point);
+                ShowFileContextMenu(point);
             }
         }
 
@@ -1111,6 +1228,9 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         {
             if (IsDerivedNode(node))
             {
+                _activeContextMenu = new ContextMenu { ItemsSource = new[] { BuildTransitionsMenu(node) }, Placement = PlacementMode.Pointer };
+                _activeContextMenu.Closed += (_, _) => _activeContextMenu = null;
+                _activeContextMenu.Open(this);
                 return;
             }
 
@@ -1197,7 +1317,8 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
             _activeContextMenu = new ContextMenu
             {
-                ItemsSource = new[] { runFromHereMenuItem, renameMenuItem, endBranchMenuItem, assignRouteMenuItem, removeFromRouteMenuItem },
+                ItemsSource = new[] { BuildTransitionsMenu(node), BuildVisibilityMenu(node), BuildMoveMenu(targetNodes),
+                    runFromHereMenuItem, renameMenuItem, endBranchMenuItem, assignRouteMenuItem, removeFromRouteMenuItem },
                 Placement = PlacementMode.Pointer
             };
             _activeContextMenu.Closed += (_, _) => _activeContextMenu = null;
@@ -1277,35 +1398,34 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         private void AddNewNode(Point point)
         {
             EndInlineRename(commitChanges: true);
+            BeginRegionEdit();
             var title = $"N{Nodes.Count + 1}";
-            Nodes.Add(new Node
+            var node = new Node
             {
                 X = point.X,
                 Y = point.Y,
                 Title = title,
                 IsGeneratedManually = true,
                 BodyLines = new List<string> { $"    \"TODO: {title}\"" }
-            });
+            };
+            Nodes.Add(node);
+            AssignNodes(new[] { node }, RegionAt(point));
             NotifyGraphChanged();
             RebuildChildren();
         }
 
-        private void ClearGraph()
+        public void ResetGraphInteraction()
         {
             CancelInlineRename();
             CancelNoteEdit();
-            Nodes.Clear();
-            Edges.Clear();
-            Notes.Clear();
+            CloseContextMenu();
+            CancelLineDrawing();
             _edgeConnectorMap.Clear();
-            Routes.Clear();
-            ActiveRouteName = null;
             _loopNodesWithEndBranch.Clear();
-            _lineStartNode = null;
-            _lineStartConnector = null;
-            _tempLine = null;
-            NotifyGraphChanged();
-            RebuildChildren();
+            _selectedNodes.Clear();
+            _selectedNode = null;
+            _selectedNote = null;
+            _selectedEdge = null;
         }
 
         private void StartMiddleButtonInteraction(Point worldPoint, Point screenPoint)
@@ -1321,20 +1441,25 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 }
             }
 
-            foreach (var node in Nodes)
+            if (HitTestNode(worldPoint, out var node) && node is not null)
             {
-                var rect = GetNodeRect(node);
-                if (rect.Contains(worldPoint))
-                {
-                    _draggingNode = node;
-                    _dragOffset = new Point(worldPoint.X - node.X, worldPoint.Y - node.Y);
-                    return;
-                }
+                BeginNodeDrag(node, worldPoint, screenPoint);
+                return;
             }
 
             _isPanning = true;
             _panStartPoint = screenPoint;
             _panStartOffset = _viewportOffset;
+        }
+
+        private void BeginNodeDrag(Node node, Point worldPoint, Point screenPoint)
+        {
+            _draggingNode = node;
+            _nodeStart = node.Position;
+            _dragDropZones = _fileDropZones.ToArray();
+            _dropPointer = worldPoint;
+            _nodePressScreen = screenPoint;
+            _dragOffset = worldPoint - node.Position;
         }
 
         private void HandleLeftClick(Point point, KeyModifiers keyModifiers)
@@ -1350,7 +1475,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
             var isCtrlSelection = keyModifiers.HasFlag(KeyModifiers.Control);
 
-            foreach (var node in Nodes)
+            foreach (var node in _shownNodes)
             {
                 var rect = GetNodeRect(node);
                 if (rect.Contains(point))
@@ -1411,29 +1536,28 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             if (sender is not Rectangle ellipse)
                 return;
 
-            // Явно приводим тип DataContext к кортежу
-            if (ellipse.DataContext is not ValueTuple<Node, ConnectorPosition> tuple)
+            if (ellipse.DataContext is not ValueTuple<Node, ConnectorPosition, Vector> tuple)
                 return;
 
             if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
                 return;
 
-            var (node, position) = tuple;
+            var (node, position, offset) = tuple;
             if (IsDerivedNode(node))
             {
                 e.Handled = true;
                 return;
             }
 
-            HandleConnectorClick(node, position);
+            HandleConnectorClick(node, position, offset);
             e.Handled = true;
         }
 
-        private void HandleConnectorClick(Node node, ConnectorPosition position)
+        private void HandleConnectorClick(Node node, ConnectorPosition position, Vector offset)
         {
             if (_lineStartNode == null)
             {
-                StartLineDrawing(node, position);
+                StartLineDrawing(node, position, offset);
                 return;
             }
 
@@ -1491,12 +1615,13 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             }
         }
 
-        private void StartLineDrawing(Node node, ConnectorPosition position)
+        private void StartLineDrawing(Node node, ConnectorPosition position, Vector offset)
         {
             _lineStartNode = node;
             _lineStartConnector = position;
 
-            var startPoint = GetConnectorPoint(node, position);
+            _linePortOffset = offset;
+            var startPoint = ToScreen(node.Position + offset);
             _tempLine = CreateRoundedPath(new List<Point> { startPoint, startPoint }, 10, Brushes.Red, 2);
 
             RebuildChildren();
@@ -1511,6 +1636,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 return;
             }
 
+            BeginRegionEdit();
             var edge = new Edge(_lineStartNode!, endNode);
             Edges.Add(edge);
             _edgeConnectorMap[edge] = (_lineStartConnector!.Value, endConnector);
@@ -1523,9 +1649,19 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         {
             var screenPoint = e.GetPosition(this);
             var point = ToWorld(screenPoint);
+            UpdateRegionCursor(point);
 
-            if (_draggingNode != null)
+            if (_dragRegion is not null)
+                UpdateRegionDrag(point);
+            else if (_draggingNode != null)
             {
+                if (_preDrag is null)
+                {
+                    if (Distance(screenPoint, _nodePressScreen) < 4)
+                        return;
+                    _preDrag = CaptureRegionState();
+                }
+                _dropPointer = point;
                 DragNode(point);
             }
             else if (_draggingNote != null)
@@ -1571,8 +1707,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             if (_lineStartNode is null || _lineStartConnector is null || _tempLine is null)
                 return;
 
-            var startPoint = GetConnectorPoint(_lineStartNode, _lineStartConnector.Value);
-            var tempPoints = GetManhattanPointsToPoint(_lineStartNode, screenPoint, _lineStartConnector);
+            var tempPoints = GetManhattanPointsToPoint(ToScreen(_lineStartNode.Position + _linePortOffset), screenPoint);
             _tempLine.Data = CreateRoundedPathGeometry(tempPoints, 10);
             RebuildChildren();
         }
@@ -1584,7 +1719,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 return;
             }
 
-            if (e.Key == Key.R && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+            if (e.Key == Key.F2 || e.Key == Key.R && e.KeyModifiers.HasFlag(KeyModifiers.Control))
             {
                 if (TryBeginRenameSelectedNode())
                     e.Handled = true;
@@ -1642,6 +1777,8 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 return;
             }
 
+            BeginRegionEdit();
+            DeletedScriptNodes.AddRange(nodesToRemove.Where(node => node.SourceFilePath is not null));
             var edgesToRemove = Edges
                 .Where(edge => nodesToRemove.Contains(edge.Start) || nodesToRemove.Contains(edge.End))
                 .ToList();
@@ -1750,15 +1887,37 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         }
         private void OnPointerReleased(object? sender, PointerReleasedEventArgs e)
         {
-            if (_draggingNode != null || _draggingNote != null)
+            if (_draggingNode is null && _draggingNote is null && _dragRegion is null && !_isPanning)
+                return;
+            if (_draggingNode is { } dragged && dragged.Position != _nodeStart)
+            {
+                var target = DropRegionAt(ToWorld(e.GetPosition(this)));
+                if (target is not null || !StoryFlowLayout)
+                    AssignNodes(new[] { dragged }, target);
+            }
+            if (_preDrag is not null &&
+                (_draggingNode is { } moved && moved.Position != _nodeStart ||
+                 _dragRegion is { } movedRegion && RegionBounds(movedRegion) != _regionStart))
+            {
+                _undoRegions.Push(_preDrag);
+                _redoRegions.Clear();
+            }
+            _preDrag = null;
+            if (_draggingNode is { } released && released.Position != _nodeStart || _draggingNote != null || _dragRegion != null)
             {
                 NotifyGraphChanged();
             }
 
             _draggingNode = null;
+            _dragRegion = null;
+            if (e.Pointer.Captured == this)
+                e.Pointer.Capture(null);
+            RebuildChildren();
             _draggingNote = null;
             _isPanning = false;
-            ScheduleViewportNavigationEnd();
+            UpdateRegionCursor(ToWorld(e.GetPosition(this)));
+            if (_isViewportNavigating)
+                ScheduleViewportNavigationEnd();
         }
 
         private void OnPointerWheelChanged(object? sender, PointerWheelEventArgs e)
@@ -1774,7 +1933,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             }
 
             BeginViewportNavigation();
-            _viewportScale = newScale;
+            SetAndRaise(ViewportZoomProperty, ref _viewportScale, newScale);
             _viewportOffset = new Point(
                 mouseScreen.X - worldBeforeZoom.X * _viewportScale,
                 mouseScreen.Y - worldBeforeZoom.Y * _viewportScale);
@@ -1785,7 +1944,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
         }
         private bool HitTestNode(Point p, out Node? hitNode)
         {
-            foreach (var node in Nodes)
+            foreach (var node in _shownNodes)
             {
                 var rect = new Rect(node.X - node.Size.Width / 2, node.Y - node.Size.Height / 2, node.Size.Width, node.Size.Height);
                 if (rect.Contains(p))
@@ -1800,46 +1959,20 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
         private bool HitTestEdge(Point worldPoint, out Edge? hitEdge)
         {
-            var screenPoint = ToScreen(worldPoint);
-            var tolerance = Math.Max(10, 12 * _viewportScale);
-
-            foreach (var edge in Edges.AsEnumerable().Reverse())
-            {
-                var hasConnectorPair = _edgeConnectorMap.TryGetValue(edge, out var connectorPair);
-                var points = edge.Start == edge.End
-                    ? GetSelfLoopPoints(edge.Start)
-                    : GetManhattanPoints(
-                        edge,
-                        hasConnectorPair ? connectorPair.start : ConnectorPosition.Right,
-                        hasConnectorPair ? connectorPair.end : ConnectorPosition.Left);
-
-                if (IsPointNearPolyline(screenPoint, points, tolerance))
-                {
-                    hitEdge = edge;
-                    return true;
-                }
-            }
-
+            var leastDistance = Math.Clamp(6 * _viewportScale, 4, 8) / _viewportScale;
             hitEdge = null;
-            return false;
-        }
-
-        private bool IsPointNearPolyline(Point point, List<Point> polyline, double tolerance)
-        {
-            if (polyline.Count < 2)
+            foreach (var (edge, route) in _drawnEdges.Reverse())
             {
-                return false;
-            }
-
-            for (int i = 0; i < polyline.Count - 1; i++)
-            {
-                if (DistanceToSegment(point, polyline[i], polyline[i + 1]) <= tolerance)
+                for (var i = 1; i < route.Length; i++)
                 {
-                    return true;
+                    var distance = DistanceToSegment(worldPoint, route[i - 1], route[i]);
+                    if (distance >= leastDistance)
+                        continue;
+                    leastDistance = distance;
+                    hitEdge = edge;
                 }
             }
-
-            return false;
+            return hitEdge is not null;
         }
 
         private double DistanceToSegment(Point point, Point segmentStart, Point segmentEnd)
@@ -1882,9 +2015,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             var viewportHeight = Bounds.Height > 0 ? Bounds.Height : 720;
             _viewportScreenRect = new Rect(0, 0, viewportWidth, viewportHeight);
 
-            _nodeIndexMap = Nodes
-                .Select((node, index) => new { node, index })
-                .ToDictionary(item => item.node, item => item.index);
+
 
             _nodesWithSelfLoop = Edges
                 .Where(edge => edge.Start == edge.End)
@@ -1896,37 +2027,27 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 .Select(edge => edge.Start)
                 .ToHashSet();
 
-            _primaryRootNode = FindPrimaryRootNode();
+            _primaryRootNode = FindPrimaryRootNode(_shownNodes, _shownEdges);
             _reachableNodes = BuildReachableNodes(_primaryRootNode);
         }
 
-        private Node? FindPrimaryRootNode()
+        private static Node? FindPrimaryRootNode(IReadOnlyCollection<Node> nodes, IReadOnlyList<Edge> edges)
         {
-            if (Nodes.Count == 0)
+            if (nodes.Count == 0)
             {
                 return null;
             }
 
-            var scriptRoot = Nodes
-                .Where(node => !node.IsScreenConnector
-                    && !node.IsMenuConnector
-                    && !string.IsNullOrWhiteSpace(node.SourceFilePath)
-                    && node.SourceFilePath!.Replace('\\', '/').EndsWith("script.rpy", StringComparison.OrdinalIgnoreCase))
-                .OrderBy(node => node.SourceStartLine)
-                .ThenBy(node => node.Title, StringComparer.OrdinalIgnoreCase)
-                .FirstOrDefault();
+            var entryPoints = nodes.Where(node => !IsDerivedNode(node) && node.Title == "start").Take(2).ToArray();
+            if (entryPoints.Length == 1)
+                return entryPoints[0];
 
-            if (scriptRoot != null)
-            {
-                return scriptRoot;
-            }
-
-            var nodesWithIncomingEdges = Edges
+            var nodesWithIncomingEdges = edges
                 .Where(edge => edge.Start != edge.End)
                 .Select(edge => edge.End)
                 .ToHashSet();
 
-            var rootCandidates = Nodes
+            var rootCandidates = nodes
                 .Where(node => !nodesWithIncomingEdges.Contains(node))
                 .OrderBy(node => node.X)
                 .ThenBy(node => node.Y)
@@ -1937,7 +2058,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 return rootCandidates[0];
             }
 
-            return Nodes
+            return nodes
                 .OrderBy(node => node.X)
                 .ThenBy(node => node.Y)
                 .FirstOrDefault();
@@ -2143,7 +2264,6 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 return false;
 
             BeginInlineRename(node);
-            RebuildChildren();
             return true;
         }
 
@@ -2199,6 +2319,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
             if (shouldCommit && !string.Equals(node.Title, newTitle, StringComparison.Ordinal))
             {
+                BeginRegionEdit();
                 node.Title = newTitle;
                 RebuildRoutes();
                 NotifyGraphChanged();
@@ -2223,7 +2344,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             {
                 node.RouteName = Routes
                     .FirstOrDefault(route => route.NodeTitles.Any(title =>
-                        string.Equals(title, node.Title, StringComparison.OrdinalIgnoreCase)))
+                        string.Equals(title, node.Title, StringComparison.Ordinal)))
                     ?.Name;
             }
 
@@ -2246,40 +2367,12 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             }
         }
 
-        public void ApplySavedNodePositions(IEnumerable<GraphNodePosition> positions)
-        {
-            var positionByTitle = positions.ToDictionary(position => position.NodeTitle, StringComparer.OrdinalIgnoreCase);
-            foreach (var node in Nodes)
-            {
-                if (positionByTitle.TryGetValue(node.Title, out var savedPosition))
-                {
-                    node.X = savedPosition.X;
-                    node.Y = savedPosition.Y;
-                    if (!string.IsNullOrWhiteSpace(savedPosition.LabelStatus))
-                    {
-                        node.LabelStatus = savedPosition.LabelStatus;
-                    }
-                }
-            }
-        }
-
-        public void ApplySavedNodeMetadata(IEnumerable<GraphNodePosition> positions)
-        {
-            var positionByTitle = positions.ToDictionary(position => position.NodeTitle, StringComparer.OrdinalIgnoreCase);
-            foreach (var node in Nodes)
-            {
-                if (positionByTitle.TryGetValue(node.Title, out var savedPosition)
-                    && !string.IsNullOrWhiteSpace(savedPosition.LabelStatus))
-                {
-                    node.LabelStatus = savedPosition.LabelStatus;
-                }
-            }
-        }
-
         public GraphViewState BuildViewState()
         {
             return new GraphViewState
             {
+                StoryFlowLayout = StoryFlowLayout,
+                Regions = Regions.ToList(),
                 Routes = Routes
                     .Select(route => new StoryRoute
                     {
@@ -2290,7 +2383,11 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
                 NodePositions = Nodes
                     .Select(node => new GraphNodePosition
                     {
+                        NodeId = node.NodeId,
+                        SourcePath = node.SourceFilePath,
                         NodeTitle = node.Title,
+                        ConnectorKey = node.ConnectorKey,
+                        HiddenFromStoryGraph = node.HiddenFromStoryGraph,
                         X = node.X,
                         Y = node.Y,
                         LabelStatus = node.LabelStatus
@@ -2328,7 +2425,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             else
             {
                 _highlightedRouteName = route.Name;
-                _highlightedRouteNodeTitles = route.NodeTitles.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                _highlightedRouteNodeTitles = route.NodeTitles.ToHashSet(StringComparer.Ordinal);
             }
 
             RebuildChildren();
@@ -2504,7 +2601,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
         private List<StoryRoute> BuildAutomaticStoryRoutes()
         {
-            var root = FindPrimaryRootNode();
+            var root = FindPrimaryRootNode(Nodes, Edges);
             if (root is null)
                 return new List<StoryRoute>();
 
@@ -2879,7 +2976,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
 
             var alreadyExists = Nodes
                 .Where(existingNode => existingNode != node)
-                .Any(existingNode => string.Equals(existingNode.Title, candidate, StringComparison.OrdinalIgnoreCase));
+                .Any(existingNode => string.Equals(existingNode.Title, candidate, StringComparison.Ordinal));
 
             return alreadyExists
                 ? "A label with this name already exists."
@@ -2891,271 +2988,56 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             RebuildRoutes();
             GraphChanged?.Invoke(this, EventArgs.Empty);
         }
-        private List<Point> GetManhattanPoints(Edge edge, ConnectorPosition? forcedStart = null, ConnectorPosition? forcedEnd = null)
+        private (Node Node, Point Position, Size Size)[] _routingNodes = [];
+        private StoryEdgeRouter.Connection[] _routingConnections = [];
+        private Dictionary<Edge, Point[]> _edgeRoutes = new();
+        private bool _usingFullRoutes;
+
+        private void EnsureEdgeRoutes()
         {
-            // Получаем точки коннекторов
-            var startPoints = GetConnectorPoints(edge.Start);
-            var endPoints = GetConnectorPoints(edge.End);
-
-            // Выбираем оптимальные коннекторы
-            var (bestStartPos, bestEndPos) = SelectOptimalConnectors(edge.Start, edge.End, startPoints, endPoints, forcedStart, forcedEnd);
-            var bestStart = GetEdgeConnectorPoint(edge.Start, bestStartPos, edge, isStart: true);
-            var bestEnd = GetEdgeConnectorPoint(edge.End, bestEndPos, edge, isStart: false);
-
-            // Строим строго ортогональный путь
-            return BuildOrthogonalPath(edge.Start, edge.End, bestStart, bestEnd, bestStartPos, bestEndPos);
-        }
-
-
-        private List<Point> BuildOrthogonalPath(Node start, Node end, Point startPoint, Point endPoint,
-    ConnectorPosition? forcedStart, ConnectorPosition? forcedEnd)
-        {
-            // Определяем направления коннекторов
-            var startDir = forcedStart ?? GetConnectorDirection(startPoint, start);
-            var endDir = forcedEnd ?? GetConnectorDirection(endPoint, end);
-
-            // Строим путь в зависимости от комбинации направлений
-            return BuildPathByDirections(startPoint, endPoint, startDir, endDir, start, end);
-        }
-
-
-        private ConnectorPosition GetConnectorDirection(Point connectorPoint, Node node)
-        {
-            var screenLeftX = ToScreen(node.LeftPoint).X;
-            return Math.Abs(connectorPoint.X - screenLeftX) < 1
-                ? ConnectorPosition.Left
-                : ConnectorPosition.Right;
-        }
-
-        private List<Point> BuildPathByDirections(Point start, Point end,
-    ConnectorPosition startDir, ConnectorPosition endDir,
-    Node startNode, Node endNode)
-        {
-            var points = new List<Point> { start };
-
-            if (start.X > end.X)
+            var nodes = _shownNodes.Select(node => (node, node.Position, node.Size)).ToArray();
+            var connections = _shownEdges.Select(edge =>
             {
-                var clearance = 30 * _viewportScale;
-                var startExitX = start.X + (startDir == ConnectorPosition.Left ? -clearance : clearance);
-                var endEntryX = end.X + (endDir == ConnectorPosition.Left ? -clearance : clearance);
-                var topY = Math.Min(
-                    ToScreen(startNode.Position).Y - startNode.Size.Height * _viewportScale / 2,
-                    ToScreen(endNode.Position).Y - endNode.Size.Height * _viewportScale / 2) - clearance;
+                var ports = _edgeConnectorMap.GetValueOrDefault(edge, (ConnectorPosition.Right, ConnectorPosition.Left));
+                return new StoryEdgeRouter.Connection(edge, edge.Start, edge.End,
+                    ports.Item1 == ConnectorPosition.Right, ports.Item2 == ConnectorPosition.Right);
+            }).ToArray();
+            var full = _draggingNode is null && _dragRegion is null;
+            if (_usingFullRoutes == full && _routingNodes.SequenceEqual(nodes) && _routingConnections.SequenceEqual(connections))
+                return;
 
-                points.Add(new Point(startExitX, start.Y));
-                points.Add(new Point(startExitX, topY));
-                points.Add(new Point(endEntryX, topY));
-                points.Add(new Point(endEntryX, end.Y));
-                points.Add(end);
-
-                return CleanupPath(points);
-            }
-
-            points.Add(new Point((start.X + end.X) / 2, start.Y));
-            points.Add(new Point((start.X + end.X) / 2, end.Y));
-            points.Add(end);
-
-            // Убираем дублирующиеся точки и точки, слишком близкие друг к другу
-            return CleanupPath(points);
+            _routingNodes = nodes;
+            _routingConnections = connections;
+            _usingFullRoutes = full;
+            _edgeRoutes = StoryEdgeRouter.Route(nodes.Select(item => item.node).ToArray(), connections, full);
         }
 
-        private List<Point> CleanupPath(List<Point> points)
+        private static double Distance(Point a, Point b) => new Vector(a.X - b.X, a.Y - b.Y).Length;
+
+        private static List<Point> GetManhattanPointsToPoint(Point origin, Point end)
         {
-            var result = new List<Point> { points[0] };
-
-            for (int i = 1; i < points.Count; i++)
-            {
-                // Проверяем, что точка достаточно далеко от предыдущей
-                if (Distance(result[result.Count - 1], points[i]) > 5)
-                {
-                    // Проверяем, что направление изменилось (ортогональность)
-                    if (result.Count < 2 || IsOrthogonalTurn(result[result.Count - 2], result[result.Count - 1], points[i]))
-                    {
-                        result.Add(points[i]);
-                    }
-                    else
-                    {
-                        // Заменяем последнюю точку, если направление не изменилось
-                        result[result.Count - 1] = points[i];
-                    }
-                }
-            }
-
-            return result;
+            var bend = new Point(end.X, origin.Y);
+            return bend == origin || bend == end ? new List<Point> { origin, end } : new List<Point> { origin, bend, end };
         }
 
-        private double Distance(Point p1, Point p2)
-        {
-            return Math.Sqrt(Math.Pow(p1.X - p2.X, 2) + Math.Pow(p1.Y - p2.Y, 2));
-        }
-
-        private bool IsOrthogonalTurn(Point p1, Point p2, Point p3)
-        {
-            // Проверяем, что поворот ортогональный (90 градусов)
-            bool isHorizontal1 = Math.Abs(p1.Y - p2.Y) < 0.1;
-            bool isHorizontal2 = Math.Abs(p2.Y - p3.Y) < 0.1;
-            bool isVertical1 = Math.Abs(p1.X - p2.X) < 0.1;
-            bool isVertical2 = Math.Abs(p2.X - p3.X) < 0.1;
-
-            // Должно быть: горизонтальный -> вертикальный или вертикальный -> горизонтальный
-            return (isHorizontal1 && isVertical2) || (isVertical1 && isHorizontal2);
-        }
-
-        private List<Point> RemoveDuplicatePoints(List<Point> points)
-        {
-            var result = new List<Point>();
-            for (int i = 0; i < points.Count; i++)
-            {
-                if (i == 0 || !PointsAreEqual(points[i], points[i - 1]))
-                {
-                    result.Add(points[i]);
-                }
-            }
-            return result;
-        }
-
-        private bool PointsAreEqual(Point p1, Point p2)
-        {
-            return Math.Abs(p1.X - p2.X) < 0.1 && Math.Abs(p1.Y - p2.Y) < 0.1;
-        }
-
-        private Dictionary<ConnectorPosition, Point> GetConnectorPoints(Node node)
-        {
-            return new Dictionary<ConnectorPosition, Point>
-            {
-                [ConnectorPosition.Left] = ToScreen(node.LeftPoint),
-                [ConnectorPosition.Right] = ToScreen(node.RightPoint),
-            };
-        }
-
-        private Point GetEdgeConnectorPoint(Node node, ConnectorPosition position, Edge edge, bool isStart)
-        {
-            var basePoint = position switch
-            {
-                ConnectorPosition.Left => ToScreen(node.LeftPoint),
-                ConnectorPosition.Right => ToScreen(node.RightPoint),
-                _ => ToScreen(node.Position)
-            };
-
-            if (isStart || edge.Start == edge.End)
-            {
-                return basePoint;
-            }
-
-            var relatedEdges = Edges
-                .Where(current => current.End == node && current.Start != node)
-                .OrderBy(current => current.Start.Y)
-                .ThenBy(current => current.Start.X)
-                .ToList();
-
-            var edgeIndex = relatedEdges.IndexOf(edge);
-            if (edgeIndex < 0 || relatedEdges.Count <= 1)
-            {
-                return basePoint;
-            }
-
-            var spacing = 7 * _viewportScale;
-            var totalSpread = (relatedEdges.Count - 1) * spacing;
-            var offsetY = edgeIndex * spacing - totalSpread / 2;
-            var maxOffset = Math.Max(0, node.Size.Height * _viewportScale / 2 - 16 * _viewportScale);
-            offsetY = Math.Clamp(offsetY, -maxOffset, maxOffset);
-
-            return new Point(basePoint.X, basePoint.Y + offsetY);
-        }
-
-        private (ConnectorPosition start, ConnectorPosition end) SelectOptimalConnectors(Node start, Node end,
-            Dictionary<ConnectorPosition, Point> startPoints,
-            Dictionary<ConnectorPosition, Point> endPoints,
-            ConnectorPosition? forcedStart, ConnectorPosition? forcedEnd)
-        {
-            // По умолчанию все связи строим строго: выход справа -> вход слева.
-            // Форсированные значения оставляем только для ручного соединения коннекторов.
-            var startConnector = forcedStart ?? ConnectorPosition.Right;
-            var endConnector = forcedEnd ?? ConnectorPosition.Left;
-            return (startConnector, endConnector);
-        }
-
-        private ConnectorPosition GetPreferredConnector(Node currentNode, Node otherNode, double dx, double dy, bool isStart)
-        {
-            return isStart ? ConnectorPosition.Right : ConnectorPosition.Left;
-        }
-
-        private List<Point> GetManhattanPointsToPoint(Node start, Point endPoint, ConnectorPosition? forcedStart = null)
-        {
-            var startPoints = GetConnectorPoints(start);
-            var targetWorldPoint = ToWorld(endPoint);
-            var startPoint = forcedStart.HasValue ?
-                startPoints[forcedStart.Value] :
-                SelectOptimalConnectorForPoint(start, targetWorldPoint, startPoints);
-
-            var startDir = forcedStart ?? GetConnectorDirection(startPoint, start);
-
-            // Строим простой L-образный путь
-            var points = new List<Point> { startPoint };
-
-            // Всегда строим путь с одним изгибом под 90 градусов
-            switch (startDir)
-            {
-                case ConnectorPosition.Left:
-                case ConnectorPosition.Right:
-                    // Сначала горизонтально, затем вертикально
-                    points.Add(new Point(endPoint.X, startPoint.Y));
-                    break;
-            }
-
-            points.Add(endPoint);
-
-            return CleanupPath(points);
-        }
-
-
-        private Point SelectOptimalConnectorForPoint(Node node, Point targetPoint, Dictionary<ConnectorPosition, Point> connectorPoints)
-        {
-            double dx = targetPoint.X - node.X;
-            double dy = targetPoint.Y - node.Y;
-
-            var preferredConnector = GetPreferredConnector(node, new Node { X = targetPoint.X, Y = targetPoint.Y }, dx, dy, true);
-            return connectorPoints[preferredConnector];
-        }
-
-        private void DrawArrow(Point end, Point beforeEnd, IBrush? stroke, double thickness)
+        private void DrawArrow(Edge edge, Point end, Point beforeEnd, IBrush? stroke, double thickness)
         {
             Vector dir = end - beforeEnd;
             if (dir.Length == 0) return;
-            dir = dir / dir.Length * 12; // длина стрелки
+            var length = dir.Length;
+            var unit = dir / length;
+            dir = unit * Math.Min(length * .6, 9 * _viewportScale);
             double angle = Math.PI / 6; // угол стрелки 30°
             var p1 = end - RotateVector(dir, angle);
             var p2 = end - RotateVector(dir, -angle);
             var arrow = new Polyline
             {
-                Points = new Points { end, p1, end, p2 },
+                DataContext = edge, Points = new Points { end, p1, end, p2 },
                 Stroke = stroke,
                 StrokeThickness = thickness,
                 IsHitTestVisible = false
             };
             Children.Add(arrow);
-        }
-
-        private List<Point> GetSelfLoopPoints(Node node)
-        {
-            var horizontalOffset = 36 * _viewportScale;
-            var verticalOffset = 36 * _viewportScale;
-
-            var start = ToScreen(node.RightPoint);
-            var end = ToScreen(node.LeftPoint);
-            var rightOuterX = start.X + horizontalOffset;
-            var leftOuterX = end.X - horizontalOffset;
-            var topY = start.Y - node.Size.Height * _viewportScale / 2 - verticalOffset;
-
-            return new List<Point>
-            {
-                start,
-                new Point(rightOuterX, start.Y),
-                new Point(rightOuterX, topY),
-                new Point(leftOuterX, topY),
-                new Point(leftOuterX, end.Y),
-                end,
-            };
         }
 
         private Path CreateRoundedPath(List<Point> points, double cornerRadius, IBrush stroke, double thickness)
@@ -3231,16 +3113,6 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Controls
             return new Vector(v.X * cos - v.Y * sin, v.X * sin + v.Y * cos);
         }
         // Возвращает координату указанного коннектора узла
-        private Point GetConnectorPoint(Node node, ConnectorPosition pos)
-        {
-            return pos switch
-            {
-                ConnectorPosition.Left => ToScreen(node.LeftPoint),
-                ConnectorPosition.Right => ToScreen(node.RightPoint),
-                _ => ToScreen(new Point(node.X, node.Y))
-            };
-        }
-        // Позиции коннектора
         private enum ConnectorPosition
         {
             Right,

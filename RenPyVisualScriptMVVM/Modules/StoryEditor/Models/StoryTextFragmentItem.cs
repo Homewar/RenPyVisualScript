@@ -7,7 +7,7 @@ namespace RenPyVisualScriptMVVM.Modules.StoryEditor.Models;
 
 public sealed class StoryTextFragmentItem : ObservableObject
 {
-    private string _editedPlainText;
+    private IReadOnlyList<string> _editedSegments;
     private string _speakerCode;
 
     public Guid Id { get; }
@@ -28,18 +28,21 @@ public sealed class StoryTextFragmentItem : ObservableObject
         }
     }
 
-    public string EditedPlainText
+    public IReadOnlyList<string> EditedSegments
     {
-        get => _editedPlainText;
+        get => _editedSegments;
         set
         {
-            if (SetProperty(ref _editedPlainText, value))
+            if (!_editedSegments.SequenceEqual(value))
+            {
+                _editedSegments = value.ToArray();
                 OnPropertyChanged(nameof(IsModified));
+            }
         }
     }
 
     public bool IsModified =>
-        !string.Equals(RawText, EditedPlainText, StringComparison.Ordinal)
+        EditedSegments.Count != 1 || !string.Equals(RawText, EditedSegments[0], StringComparison.Ordinal)
         || !string.Equals(OriginalSpeakerCode, SpeakerCode, StringComparison.Ordinal)
         || SegmentSpeakerCodes.Count != 1
         || SegmentSpeakerCodes.Any(x => !string.Equals(OriginalSpeakerCode, x, StringComparison.Ordinal));
@@ -59,6 +62,6 @@ public sealed class StoryTextFragmentItem : ObservableObject
         SegmentSpeakerCodes.Add(OriginalSpeakerCode);
         RawText = rawText;
         PlainText = plainText;
-        _editedPlainText = rawText;
+        _editedSegments = new[] { rawText };
     }
 }

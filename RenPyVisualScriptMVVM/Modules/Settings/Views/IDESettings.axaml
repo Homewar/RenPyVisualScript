@@ -14,38 +14,30 @@
     </Design.DataContext>
 
     <DockPanel>
-    <views:CustomTitleBar DockPanel.Dock="Top"/>
-    <Grid RowDefinitions="*,Auto" Margin="16">
-        <StackPanel Spacing="16">
-            <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="180,*" ColumnSpacing="12">
-                <TextBlock Text="Ren'Py SDK Path" VerticalAlignment="Center"/>
-                <TextBox Grid.Column="1"
-                         Text="{Binding Settings.RenPySDKPath, Mode=TwoWay}"
-                         Watermark="Path to Ren'Py SDK"/>
-
-                <TextBlock Grid.Row="1" Text="Show System Resources" VerticalAlignment="Center"/>
-                <ToggleSwitch Grid.Row="1"
-                              Grid.Column="1"
-                              HorizontalAlignment="Left"
-                              IsChecked="{Binding Settings.ShowSystemResources, Mode=TwoWay}"
-                              OnContent="Visible"
-                              OffContent="Hidden"/>
-
-                <TextBlock Grid.Row="2" Text="Auto Layout Labels" VerticalAlignment="Center"/>
-                <ToggleSwitch Grid.Row="2"
-                              Grid.Column="1"
-                              HorizontalAlignment="Left"
-                              IsChecked="{Binding Settings.AutoLayoutGraphLabels, Mode=TwoWay}"
-                              OnContent="Auto"
-                              OffContent="Manual"/>
-            </Grid>
-        </StackPanel>
-
-        <Button Grid.Row="1"
-                HorizontalAlignment="Right"
-                Command="{Binding SaveCommand}"
-                Background="#EA592A"
-                Content="Save Settings"/>
-    </Grid>
+        <views:CustomTitleBar DockPanel.Dock="Top"/>
+        <Border DockPanel.Dock="Top" Classes="toolbar" Padding="14,9">
+            <TextBlock Classes="sectionTitle" Text="IDE Preferences"/>
+        </Border>
+        <Border DockPanel.Dock="Bottom" Classes="dialogActions" Padding="12,7">
+            <Button Classes="primary" HorizontalAlignment="Right" Command="{Binding SaveCommand}" Content="Save Settings"/>
+        </Border>
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Margin="12" Spacing="7">
+                <Expander Header="Ren’Py SDK" IsExpanded="True" Classes="explorer">
+                    <StackPanel Spacing="4" Margin="2,5">
+                        <TextBlock Text="SDK directory" Classes="panelTitle"/>
+                        <TextBox Text="{Binding Settings.RenPySDKPath, Mode=TwoWay}" Watermark="Path to Ren’Py SDK"/>
+                    </StackPanel>
+                </Expander>
+                <Expander Header="Workspace" IsExpanded="True" Classes="explorer">
+                    <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" RowSpacing="7" Margin="2,5">
+                        <TextBlock Text="Show system resources" VerticalAlignment="Center"/>
+                        <ToggleSwitch Grid.Column="1" IsChecked="{Binding Settings.ShowSystemResources, Mode=TwoWay}" OnContent="Visible" OffContent="Hidden"/>
+                        <TextBlock Grid.Row="1" Text="Auto layout labels" VerticalAlignment="Center"/>
+                        <ToggleSwitch Grid.Row="1" Grid.Column="1" IsChecked="{Binding Settings.AutoLayoutGraphLabels, Mode=TwoWay}" OnContent="Auto" OffContent="Manual"/>
+                    </Grid>
+                </Expander>
+            </StackPanel>
+        </ScrollViewer>
     </DockPanel>
 </Window>

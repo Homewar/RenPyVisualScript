@@ -1,23 +1,23 @@
 {
   "format": 1,
   "restore": {
-    "C:\\Users\\Homewarriors\\Desktop\\RenPyVisualScriptMVVMRebuild\\RenPyVisualScriptMVVM\\RenPyVisualScriptMVVM.csproj": {}
+    "C:\\Users\\Homewar\\source\\repos\\RenPyVisualScript\\RenPyVisualScriptMVVM\\RenPyVisualScriptMVVM.csproj": {}
   },
   "projects": {
-    "C:\\Users\\Homewarriors\\Desktop\\RenPyVisualScriptMVVMRebuild\\RenPyVisualScriptMVVM\\RenPyVisualScriptMVVM.csproj": {
+    "C:\\Users\\Homewar\\source\\repos\\RenPyVisualScript\\RenPyVisualScriptMVVM\\RenPyVisualScriptMVVM.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "C:\\Users\\Homewarriors\\Desktop\\RenPyVisualScriptMVVMRebuild\\RenPyVisualScriptMVVM\\RenPyVisualScriptMVVM.csproj",
+        "projectUniqueName": "C:\\Users\\Homewar\\source\\repos\\RenPyVisualScript\\RenPyVisualScriptMVVM\\RenPyVisualScriptMVVM.csproj",
         "projectName": "RenPyVisualScriptMVVM",
-        "projectPath": "C:\\Users\\Homewarriors\\Desktop\\RenPyVisualScriptMVVMRebuild\\RenPyVisualScriptMVVM\\RenPyVisualScriptMVVM.csproj",
-        "packagesPath": "C:\\Users\\Homewarriors\\.nuget\\packages\\",
-        "outputPath": "C:\\Users\\Homewarriors\\Desktop\\RenPyVisualScriptMVVMRebuild\\RenPyVisualScriptMVVM\\obj\\",
+        "projectPath": "C:\\Users\\Homewar\\source\\repos\\RenPyVisualScript\\RenPyVisualScriptMVVM\\RenPyVisualScriptMVVM.csproj",
+        "packagesPath": "C:\\Users\\Homewar\\.nuget\\packages\\",
+        "outputPath": "C:\\Users\\Homewar\\source\\repos\\RenPyVisualScript\\RenPyVisualScriptMVVM\\obj\\",
         "projectStyle": "PackageReference",
         "fallbackFolders": [
           "C:\\Program Files (x86)\\Microsoft Visual Studio\\Shared\\NuGetPackages"
         ],
         "configFilePaths": [
-          "C:\\Users\\Homewarriors\\AppData\\Roaming\\NuGet\\NuGet.Config",
+          "C:\\Users\\Homewar\\AppData\\Roaming\\NuGet\\NuGet.Config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
           "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
         ],
@@ -30,6 +30,7 @@
         },
         "frameworks": {
           "net8.0": {
+            "framework": "net8.0",
             "targetAlias": "net8.0",
             "projectReferences": {}
           }
@@ -44,10 +45,11 @@
           "auditLevel": "low",
           "auditMode": "direct"
         },
-        "SdkAnalysisLevel": "10.0.200"
+        "SdkAnalysisLevel": "10.0.400"
       },
       "frameworks": {
         "net8.0": {
+          "framework": "net8.0",
           "targetAlias": "net8.0",
           "dependencies": {
             "Avalonia": {
@@ -86,9 +88,13 @@
               "target": "Package",
               "version": "[8.4.0, )"
             },
+            "LibVLCSharp.Avalonia": {
+              "target": "Package",
+              "version": "[3.9.5, )"
+            },
             "Magick.NET-Q8-AnyCPU": {
               "target": "Package",
-              "version": "[14.12.0, )"
+              "version": "[15.1.1, )"
             },
             "Microsoft.EntityFrameworkCore": {
               "target": "Package",
@@ -98,21 +104,13 @@
               "target": "Package",
               "version": "[8.0.15, )"
             },
-            "NAudio": {
+            "SQLitePCLRaw.lib.e_sqlite3": {
               "target": "Package",
-              "version": "[2.2.1, )"
-            },
-            "NAudio.Vorbis": {
-              "target": "Package",
-              "version": "[1.5.0, )"
+              "version": "[3.53.3, )"
             },
             "Splat": {
               "target": "Package",
               "version": "[15.4.1, )"
-            },
-            "System.Drawing.Common": {
-              "target": "Package",
-              "version": "[9.0.4, )"
             },
             "System.IO.Abstractions": {
               "target": "Package",
@@ -121,6 +119,14 @@
             "TextMateSharp.Grammars": {
               "target": "Package",
               "version": "[1.0.70, )"
+            },
+            "Tmds.DBus.Protocol": {
+              "target": "Package",
+              "version": "[0.95.2, )"
+            },
+            "VideoLAN.LibVLC.Windows": {
+              "target": "Package",
+              "version": "[3.0.24, )"
             },
             "bodong.Avalonia.PropertyGrid": {
               "target": "Package",
@@ -147,7 +153,7 @@
               "privateAssets": "all"
             }
           },
-          "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.203/PortableRuntimeIdentifierGraph.json"
+          "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.401/PortableRuntimeIdentifierGraph.json"
         }
       }
     }

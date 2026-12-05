@@ -2,8 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Input;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using RenPyVisualScriptMVVM.Core.Models;
 using RenPyVisualScriptMVVM.Modules.Editors.Models;
@@ -24,7 +23,6 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views;
 public partial class ScriptEditor : Window
 {
     private const string FileNodeDragFormat = "application/x-renpy-file-node-path";
-    private readonly AudioPreviewPlayer _audioPreviewPlayer = new();
     private readonly IEditorDialogService _dialogService;
     private Point? _fileDragStartPoint;
     private FileNode? _fileDragNode;
@@ -34,19 +32,30 @@ public partial class ScriptEditor : Window
     public ScriptEditor()
     {
         InitializeComponent();
+        InitializeWorkspaceDock();
         _dialogService = Locator.Current.GetService<IEditorDialogService>() ?? new EditorDialogService();
-        LoadOptionalToolbarIcon(RunActivityIcon, RunActivityFallback,
-            AssetUri("Assets/Icons/activity-run.png"),
-            AssetUri("Assets/Icons/run.png"));
-        LoadOptionalToolbarIcon(GraphActivityIcon, GraphActivityFallback,
-            AssetUri("Assets/Icons/activity-graph.png"),
-            AssetUri("Assets/Icons/graph.png"),
-            AssetUri("Assets/Icons/graph_editor.png"));
         Closing += OnClosing;
+        _explorerDebounce.Tick += ApplyExplorerDiskChanges;
+        Opened += (_, _) =>
+        {
+            BindExplorerWatcher();
+            RestoreExplorerDock();
+        };
+        DataContextChanged += (_, _) =>
+        {
+            BindWorkspaceModel();
+            if (IsVisible && !_explorerClosed)
+                BindExplorerWatcher();
+        };
         Closed += (_, _) =>
         {
+            _explorerClosed = true;
+            StopExplorerWatcher();
+            UnbindExplorerWatcher();
+            CloseWorkspaceDock();
+            ViewModel?.CancelExplorerScan();
             CloseLinkedEditorWindows();
-            _audioPreviewPlayer.Dispose();
+            ExplorerAudioPlayer.SelectFile(null);
         };
     }
 
@@ -54,14 +63,22 @@ public partial class ScriptEditor : Window
 
     private async void OnClosing(object? sender, WindowClosingEventArgs e)
     {
-        if (_isCloseConfirmed || ViewModel is not { HasUnsavedChanges: true } vm)
+        if (_workspaceGraph?.IsSaving == true)
+        {
+            e.Cancel = true;
+            return;
+        }
+        if (_isCloseConfirmed || ViewModel is not { } vm)
+            return;
+        if (!vm.HasUnsavedChanges && !vm.StoryTextEditorVm.IsDocumentModified && !vm.StoryTextEditorVm.HasPendingSourceDraft
+            && !vm.StoryTextEditorVm.IsSavingScene)
             return;
 
         e.Cancel = true;
         if (_isClosePromptOpen)
             return;
 
-        if (!await ConfirmSaveChangesAsync(vm))
+        if (!await ConfirmSaveChangesAsync(vm) || !await ConfirmStoryChangesAsync(vm))
             return;
 
         _isCloseConfirmed = true;
@@ -73,7 +90,7 @@ public partial class ScriptEditor : Window
         if (ViewModel is not { } vm)
             return;
 
-        if (!await ConfirmSaveChangesAsync(vm))
+        if (!await ConfirmSaveChangesAsync(vm) || !await ConfirmStoryChangesAsync(vm))
             return;
 
         if (!await vm.OpenProjectFromMenuAsync())
@@ -116,6 +133,34 @@ public partial class ScriptEditor : Window
         }
 
         return true;
+    }
+
+    private async System.Threading.Tasks.Task<bool> ConfirmStoryChangesAsync(ScriptEditorViewModel vm)
+    {
+        var story = vm.StoryTextEditorVm;
+        if (story.IsSavingScene)
+            return false;
+        if (!story.IsDocumentModified && !story.HasPendingSourceDraft)
+            return true;
+
+        _isClosePromptOpen = true;
+        try
+        {
+            var dialog = new SaveChangesDialog(1) { Title = "Unsaved story dialogue" };
+            var result = await dialog.ShowDialog<SaveChangesDialogResult?>(this);
+            if (result == SaveChangesDialogResult.DontSave)
+                return true;
+            if (result != SaveChangesDialogResult.Save)
+                return false;
+            if (story.HasPendingSourceDraft)
+            {
+                await _dialogService.ShowMessageAsync(this, "Story dialogue", "Apply or discard the Source draft before saving.");
+                return false;
+            }
+            await story.SaveAllCmd.ExecuteAsync(null);
+            return !story.IsDocumentModified;
+        }
+        finally { _isClosePromptOpen = false; }
     }
 
     private void CloseLinkedEditorWindows()
@@ -167,26 +212,6 @@ public partial class ScriptEditor : Window
             ViewModel?.NavigateToFile(choice.FileName, choice.Line);
     }
 
-    private async void AudioPlay_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-    {
-        if ((sender as Control)?.DataContext is not ResourceFileItem resource)
-            return;
-
-        try
-        {
-            _audioPreviewPlayer.Toggle(resource.FullPath);
-        }
-        catch (Exception ex)
-        {
-            await _dialogService.ShowMessageAsync(this, "Audio preview error", ex.Message);
-        }
-    }
-
-    private void AudioStop_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-    {
-        _audioPreviewPlayer.Stop();
-    }
-
     private async void CreateCharacter_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (ViewModel is null)
@@ -208,7 +233,7 @@ public partial class ScriptEditor : Window
 
     private async void EditCharacter_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
-        if (ViewModel is null || (sender as Control)?.DataContext is not Character character)
+        if (ViewModel is null || ExplorerItem(sender) is not Character character)
             return;
 
         var request = await _dialogService.ShowEditCharacterDialogAsync(
@@ -278,7 +303,7 @@ public partial class ScriptEditor : Window
         var confirmed = await _dialogService.ShowConfirmDialogAsync(
             this,
             "Delete",
-            $"Delete {targetType} '{targetNode.Name}'?",
+            $"Delete {targetType} '{targetNode.Name}'? References in Ren?Py scripts may become invalid.",
             "Delete");
 
         if (!confirmed)
@@ -333,6 +358,9 @@ public partial class ScriptEditor : Window
         if (string.IsNullOrWhiteSpace(newName))
             return;
 
+        if (newName.Trim() == targetNode.Name || !await _dialogService.ShowConfirmDialogAsync(this, "Rename item",
+                $"Rename '{targetNode.Name}'? References in Ren?Py scripts may need to be updated.", "Rename"))
+            return;
         try
         {
             ViewModel.RenameFileSystemEntry(targetNode, newName);
@@ -347,6 +375,16 @@ public partial class ScriptEditor : Window
     {
         if (ViewModel?.SelectedFileNode is null)
             return;
+
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key is Key.C or Key.X or Key.V)
+        {
+            if (e.Key == Key.V)
+                _ = PasteExplorerEntryAsync(ViewModel.SelectedFileNode);
+            else
+                StageExplorerEntry(ViewModel.SelectedFileNode, cut: e.Key == Key.X);
+            e.Handled = true;
+            return;
+        }
 
         if (e.Key == Key.Delete)
         {
@@ -405,42 +443,41 @@ public partial class ScriptEditor : Window
 
     private void FileNode_OnDragOver(object? sender, DragEventArgs e)
     {
-        if (ViewModel is null
-            || (sender as Control)?.DataContext is not FileNode targetNode
-            || e.Data.Get(FileNodeDragFormat) is not string sourcePath)
+        e.DragEffects = DragDropEffects.None;
+        if (ViewModel is { } vm && sender is Control { DataContext: FileNode target })
         {
-            e.DragEffects = DragDropEffects.None;
-            e.Handled = true;
-            return;
+            if (e.Data.Get(FileNodeDragFormat) is string sourcePath)
+                e.DragEffects = vm.CanMoveFileSystemEntry(sourcePath, target) ? DragDropEffects.Move : DragDropEffects.None;
+            else if (e.Data.GetFiles()?.OfType<IStorageFile>().Any() == true)
+                e.DragEffects = DragDropEffects.Copy;
         }
-
-        e.DragEffects = ViewModel.CanMoveFileSystemEntry(sourcePath, targetNode)
-            ? DragDropEffects.Move
-            : DragDropEffects.None;
         e.Handled = true;
     }
 
     private async void FileNode_OnDrop(object? sender, DragEventArgs e)
     {
-        if (ViewModel is null
-            || (sender as Control)?.DataContext is not FileNode targetNode
-            || e.Data.Get(FileNodeDragFormat) is not string sourcePath)
+        if (ViewModel is not { } vm || sender is not Control { DataContext: FileNode target })
             return;
-
-        var sourceNode = ViewModel.FileTreeVm.FindNode(sourcePath);
-        if (sourceNode is null)
-            return;
-
+        e.Handled = true;
         try
         {
-            ViewModel.MoveFileSystemEntry(sourceNode, targetNode);
+            if (e.Data.Get(FileNodeDragFormat) is string sourcePath)
+            {
+                var source = vm.FileTreeVm.FindNode(sourcePath);
+                if (source is not null && vm.CanMoveFileSystemEntry(sourcePath, target) && await ConfirmExplorerMoveAsync(source))
+                    vm.MoveFileSystemEntry(source, target);
+            }
+            else if (e.Data.GetFiles() is { } files)
+            {
+                var paths = files.OfType<IStorageFile>().Select(file => file.TryGetLocalPath()).OfType<string>().ToArray();
+                if (paths.Length > 0)
+                    await vm.CopyExplorerFilesAsync(paths, target);
+            }
         }
         catch (Exception ex)
         {
-            await _dialogService.ShowMessageAsync(this, "Move error", ex.Message);
+            await _dialogService.ShowMessageAsync(this, "File operation", ex.Message);
         }
-
-        e.Handled = true;
     }
 
     private async void CreateFile_FromNode(FileNode targetNode)
@@ -501,32 +538,67 @@ public partial class ScriptEditor : Window
         return items;
     }
 
-    private static void LoadOptionalToolbarIcon(Image image, TextBlock fallback, params string[] assetUris)
+    private void ToggleExplorer_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
-        foreach (var assetUri in assetUris)
-        {
-            try
-            {
-                var uri = new Uri(assetUri);
-                if (!AssetLoader.Exists(uri))
-                    continue;
-
-                using var stream = AssetLoader.Open(uri);
-                image.Source = new Bitmap(stream);
-                image.IsVisible = true;
-                fallback.IsVisible = false;
-                return;
-            }
-            catch
-            {
-                image.Source = null;
-            }
-        }
-
-        image.IsVisible = false;
-        fallback.IsVisible = true;
+        var explorer = _workspacePanes["Explorer"];
+        if (explorer.Tab is not null)
+            HidePane(explorer);
+        else
+            ShowPane(explorer);
     }
 
-    private static string AssetUri(string path)
-        => $"avares://{typeof(App).Assembly.GetName().Name}/{path}";
+    private void FindFile_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        ShowPane(_workspacePanes["Explorer"]);
+        ExplorerTabs.SelectedIndex = 1;
+        Dispatcher.UIThread.Post(() => ExplorerFileSearch.Focus(), DispatcherPriority.Input);
+    }
+
+    private void ShowCode_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        CenterDock.SelectedItem = ScriptsWorkspace;
+    }
+
+    private async void GoToLine_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (ViewModel?.SelectedTab is not { } tab)
+            return;
+        var input = await _dialogService.ShowTextInputDialogAsync(this, "Go to Line", "Line number", "");
+        if (input is null)
+            return;
+        if (int.TryParse(input, out var line) && line > 0)
+        {
+            ViewModel.MainEditorSelectedIndex = 0;
+            tab.RequestNavigation(line);
+        }
+        else
+            await _dialogService.ShowMessageAsync(this, "Go to Line", "Enter a positive line number.");
+    }
+
+    private async void CloseDocument_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (sender is not Control { DataContext: TabItemModel tab } || ViewModel is not { } vm)
+            return;
+        if (tab.IsModified)
+        {
+            var dialog = new SaveChangesDialog(1);
+            var result = await dialog.ShowDialog<SaveChangesDialogResult?>(this);
+            if (result is null or SaveChangesDialogResult.Cancel)
+                return;
+            if (result == SaveChangesDialogResult.Save)
+            {
+                try
+                {
+                    tab.SaveToDisk(vm.ProjectPath, tab.ScriptText);
+                    tab.FileSavedCommand.Execute(null);
+                }
+                catch (Exception error)
+                {
+                    await _dialogService.ShowMessageAsync(this, "Save failed", error.Message);
+                    return;
+                }
+            }
+        }
+        tab.CloseCommand.Execute(null);
+    }
 }

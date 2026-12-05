@@ -3,7 +3,15 @@
              x:Class="RenPyVisualScriptMVVM.App"
              xmlns:local="using:RenPyVisualScriptMVVM"
              xmlns:native="using:RenPyVisualScriptMVVM.Core.Native"
-             RequestedThemeVariant="Default">
+             RequestedThemeVariant="Dark">
+
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceInclude Source="avares://RenPyVisualScriptMVVM/Styles/WorkbenchResources.axaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Application.Resources>
 
     <Application.DataTemplates>
         <local:ViewLocator/>
@@ -13,8 +21,8 @@
         <FluentTheme>
             <FluentTheme.Palettes>
                 <ColorPaletteResources x:Key="Dark"
-                                       RegionColor="#191a1b"
-                                       Accent="#121314"/>
+                                       RegionColor="#24262B"
+                                       Accent="#3789C3"/>
             </FluentTheme.Palettes>
         </FluentTheme>
 
@@ -28,10 +36,6 @@
         </Style>
 
         <StyleInclude Source="avares://AvaloniaEdit/Themes/Fluent/AvaloniaEdit.xaml"/>
-        <Style Selector="TabItem:selected /template/ Border#PART_SelectedPipe">
-            <Setter Property="Background" Value="Red"/>
-            <Setter Property="MaxHeight" Value="10"/>
-        </Style>
+        <StyleInclude Source="avares://RenPyVisualScriptMVVM/Styles/WorkbenchControls.axaml"/>
     </Application.Styles>
-
 </Application>

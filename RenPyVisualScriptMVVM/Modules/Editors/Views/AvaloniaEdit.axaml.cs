@@ -1,4 +1,5 @@
-﻿using Avalonia;
+using RenPyVisualScriptMVVM.Modules.Editors.Controls;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
@@ -154,11 +155,21 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views
         public AvaloniaEdit()
         {
             InitializeComponent();
+            GuardedSelectionLayer.Install(textEditor.TextArea);
             _characterColorizer = new RenPyCharacterColorizer();
             _breakpointColorizer = new BreakpointLineColorizer();
             textEditor.TextArea.TextView.LineTransformers.Add(_characterColorizer);
             textEditor.TextArea.TextView.LineTransformers.Add(_breakpointColorizer);
             ApplyVisibleSelectionColors(textEditor);
+            global::AvaloniaEdit.Search.SearchPanel.Install(textEditor);
+            textEditor.TextArea.Caret.PositionChanged += (_, _) =>
+            {
+                if (DataContext is TabItemModel tab)
+                {
+                    var caret = textEditor.TextArea.Caret;
+                    tab.CaretStatus = $"Ln {caret.Line}, Col {caret.Column}";
+                }
+            };
             textEditor.FontSize = 20.0;
             textEditor.Options.ConvertTabsToSpaces = true;
             textEditor.Options.IndentationSize = 4;
@@ -216,6 +227,11 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views
                 if (e.Property == FilePathProperty)
                 {
                     var path = e.NewValue as string;
+                    if (DataContext is TabItemModel { IsModified: true } dirty)
+                    {
+                        textEditor.Text = dirty.ScriptText;
+                        return;
+                    }
                     if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
                         return;
 
@@ -225,10 +241,10 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views
 
                     try
                     {
-                        var content = ReadFileAsTextSafe(path);
+                        var content = ReadFileAsText(path, out var bytes, out var encoding);
                         textEditor.Text = content;
                         if (DataContext is TabItemModel tab)
-                            tab.SetScriptTextFromFile(content);
+                            tab.SetScriptTextFromFile(content, bytes, encoding);
                         else
                             ScriptText = content;
                         LanguageExtension = System.IO.Path.GetExtension(path);
@@ -360,7 +376,7 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views
 
         private static void ApplyVisibleSelectionColors(TextEditor editor)
         {
-            editor.TextArea.SelectionBrush = new SolidColorBrush(Color.FromRgb(45, 105, 190));
+            editor.TextArea.SelectionBrush = new SolidColorBrush(Color.FromRgb(40, 70, 99));
             editor.TextArea.SelectionForeground = Brushes.White;
             editor.TextArea.TextView.Redraw();
         }
@@ -405,28 +421,14 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views
                 || ext.Equals(".svg", StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>
-        /// Читает файл как текст. Если стандартное чтение падает (например, из‑за блокировки/кодировки),
-        /// пытается прочитать байты и декодировать их в UTF‑8 с заменой некорректных последовательностей.
-        /// </summary>
-        private static string ReadFileAsTextSafe(string path)
+        private static string ReadFileAsText(string path, out byte[] bytes, out Encoding encoding)
         {
-            // Обычный путь (с автоопределением BOM)
-            try
-            {
-                return File.ReadAllText(path);
-            }
-            catch
-            {
-                // Более "живучий" вариант: разрешаем чтение при FileShare.ReadWrite
-                using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var ms = new MemoryStream();
-                fs.CopyTo(ms);
-
-                // UTF-8 с заменой неверных байтов, чтобы "бинарь" хотя бы открывался как текст
-                var utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: false);
-                return utf8.GetString(ms.ToArray());
-            }
+            bytes = File.ReadAllBytes(path);
+            using var stream = new MemoryStream(bytes);
+            using var reader = new StreamReader(stream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: true);
+            var text = reader.ReadToEnd();
+            encoding = reader.CurrentEncoding;
+            return text;
         }
 
         private void TextArea_TextEntered(object? sender, TextInputEventArgs e)
@@ -474,7 +476,7 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views
         private void ReloadCurrentFile()
         {
             var path = FilePath;
-            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path) || DataContext is TabItemModel { IsModified: true })
                 return;
 
             if (IsImageExtension(System.IO.Path.GetExtension(path)))
@@ -482,10 +484,10 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views
 
             try
             {
-                var content = ReadFileAsTextSafe(path);
+                var content = ReadFileAsText(path, out var bytes, out var encoding);
                 textEditor.Text = content;
                 if (DataContext is TabItemModel tab)
-                    tab.SetScriptTextFromFile(content);
+                    tab.SetScriptTextFromFile(content, bytes, encoding);
                 else
                     ScriptText = content;
                 _characterColorizer.UpdateText(content);
@@ -871,13 +873,18 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views
             textArea.Caret.Offset = offset + indent.Length;
         }
 
-        private void SaveToFile()
+        private async void SaveToFile()
         {
             if (string.IsNullOrEmpty(FilePath))
                 return;
             try
             {
-                File.WriteAllText(FilePath, textEditor.Text);
+                if (DataContext is TabItemModel tab)
+                    tab.SaveToDisk(tab.ProjectPath, textEditor.Text);
+                else if (File.Exists(FilePath))
+                    File.WriteAllText(FilePath, textEditor.Text);
+                else
+                    throw new FileNotFoundException("File no longer exists.", FilePath);
                 Debug.WriteLine($"File saved: {FilePath}");
                 if (FileSavedCommand?.CanExecute(FilePath) == true)
                     FileSavedCommand.Execute(FilePath);
@@ -885,6 +892,10 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Views
             catch (Exception ex)
             {
                 Debug.WriteLine($"Error saving file: {ex.Message}");
+                if (TopLevel.GetTopLevel(this) is Window owner &&
+                    Splat.Locator.Current.GetService(typeof(RenPyVisualScriptMVVM.Modules.Editors.Services.Interfaces.IEditorDialogService))
+                        is RenPyVisualScriptMVVM.Modules.Editors.Services.Interfaces.IEditorDialogService dialogs)
+                    await dialogs.ShowMessageAsync(owner, "Save failed", ex.Message);
             }
         }
     }

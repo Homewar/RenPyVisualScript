@@ -236,18 +236,19 @@ public sealed class StoryStorageService : IStoryStorageService
             if (fragment?.Label is null)
                 throw new InvalidOperationException("Реплика не найдена в индексе.");
 
-            var relativeFilePath = fragment.Label.FilePath.Replace('/', Path.DirectorySeparatorChar);
-            var absoluteFilePath = Path.GetFullPath(Path.Combine(normalizedPath, relativeFilePath));
+            var relativeFilePath = fragment.Label.FilePath;
+            var absoluteFilePath = ScriptDocument.ResolvePath(normalizedPath, relativeFilePath);
             if (!File.Exists(absoluteFilePath))
                 throw new FileNotFoundException("Файл реплики не найден.", absoluteFilePath);
 
-            var lines = await File.ReadAllLinesAsync(absoluteFilePath, cancellationToken);
-            var lineIndex = fragment.SourceLine - 1;
-            if (lineIndex < 0 || lineIndex >= lines.Length)
-                throw new InvalidOperationException($"Строка {fragment.SourceLine} больше не существует в файле.");
-
-            lines[lineIndex] = ReplaceSayLineText(lines[lineIndex], plainText);
-            await File.WriteAllLinesAsync(absoluteFilePath, lines, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
+            var document = new ScriptDocument(relativeFilePath, await File.ReadAllBytesAsync(absoluteFilePath, cancellationToken));
+            if (document.Diagnostic is { } diagnostic)
+                throw new IOException($"{document.Path}: {diagnostic}");
+            var lines = ReadSourceLines(document.Text);
+            var source = ResolveFragmentLine(lines, fragment);
+            var updated = document.Text[..source.Offset] + ReplaceSayLineText(source.Text, plainText) +
+                document.Text[(source.Offset + source.Text.Length)..];
+            ScriptFileWriter.Apply(normalizedPath, new[] { new ScriptPatch(document.Path, document.Hash, document.Encode(updated), document.Text, updated) }, cancellationToken);
             await RebuildProjectIndexAsync(normalizedPath, projectName, cancellationToken);
         }
         catch (OperationCanceledException)
@@ -323,46 +324,37 @@ public sealed class StoryStorageService : IStoryStorageService
             if (fragments.Count != fragmentIds.Length || fragments.Any(x => x.Label is null))
                 throw new InvalidOperationException("Одна или несколько реплик не найдены в индексе.");
 
-            foreach (var fileGroup in fragments.GroupBy(x => x.Label!.FilePath, StringComparer.OrdinalIgnoreCase))
+            var patches = new List<ScriptPatch>();
+            foreach (var fileGroup in fragments.GroupBy(x => x.Label!.FilePath, StringComparer.Ordinal))
             {
-                var relativeFilePath = fileGroup.Key.Replace('/', Path.DirectorySeparatorChar);
-                var absoluteFilePath = Path.GetFullPath(Path.Combine(normalizedPath, relativeFilePath));
+                var relativeFilePath = fileGroup.Key;
+                var absoluteFilePath = ScriptDocument.ResolvePath(normalizedPath, relativeFilePath);
                 if (!File.Exists(absoluteFilePath))
                     throw new FileNotFoundException("Файл реплики не найден.", absoluteFilePath);
 
-                var lines = await File.ReadAllLinesAsync(absoluteFilePath, cancellationToken);
+                var document = new ScriptDocument(relativeFilePath, await File.ReadAllBytesAsync(absoluteFilePath, cancellationToken));
+                if (document.Diagnostic is { } diagnostic)
+                    throw new IOException($"{document.Path}: {diagnostic}");
+                var lines = ReadSourceLines(document.Text);
+                var updated = document.Text;
                 foreach (var fragment in fileGroup.OrderByDescending(x => x.SourceLine))
                 {
-                    var lineIndex = fragment.SourceLine - 1;
-                    if (lineIndex < 0 || lineIndex >= lines.Length)
-                        throw new InvalidOperationException($"Строка {fragment.SourceLine} больше не существует в файле.");
-
-                    lineIndex = ResolveFragmentLineIndex(lines, fragment, lineIndex);
+                    var line = ResolveFragmentLine(lines, fragment);
                     if (deleteIds.Contains(fragment.Id))
-                    {
-                        lines = lines
-                            .Take(lineIndex)
-                            .Concat(lines.Skip(lineIndex + 1))
-                            .ToArray();
-                    }
+                        updated = updated.Remove(line.Offset, line.Length);
                     else
                     {
                         var edit = editMap[fragment.Id];
-                        var speakerCode = edit.UpdatesSpeaker
-                            ? edit.SpeakerCode
-                            : fragment.SpeakerCode ?? string.Empty;
-                        var replacementLines = BuildSayReplacementLines(lines[lineIndex], speakerCode, edit.Text, edit.SegmentSpeakerCodes);
-                        lines = lines
-                            .Take(lineIndex)
-                            .Concat(replacementLines)
-                            .Concat(lines.Skip(lineIndex + 1))
-                            .ToArray();
+                        var speakerCode = edit.UpdatesSpeaker ? edit.SpeakerCode : fragment.SpeakerCode ?? string.Empty;
+                        var replacement = string.Join(document.Newline,
+                            BuildSayReplacementLines(line.Text, speakerCode, edit.Text, edit.SegmentSpeakerCodes, edit.MarkupSegments));
+                        updated = updated[..line.Offset] + replacement + updated[(line.Offset + line.Text.Length)..];
                     }
                 }
-
-                await File.WriteAllLinesAsync(absoluteFilePath, lines, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
+                patches.Add(new ScriptPatch(document.Path, document.Hash, document.Encode(updated), document.Text, updated));
             }
 
+            ScriptFileWriter.Apply(normalizedPath, patches, cancellationToken);
             await RebuildProjectIndexAsync(normalizedPath, projectName, cancellationToken);
         }
         catch (OperationCanceledException)
@@ -620,35 +612,20 @@ public sealed class StoryStorageService : IStoryStorageService
         return string.Concat(match.Groups["prefix"].Value, quote, escaped, quote, match.Groups["suffix"].Value);
     }
 
-    private static int ResolveFragmentLineIndex(IReadOnlyList<string> lines, StoryTextFragmentEntity fragment, int preferredIndex)
+    private sealed record SourceLine(int Offset, int Length, string Text);
+
+    private static SourceLine[] ReadSourceLines(string text) =>
+        Regex.Matches(text, @"[^\r\n]*(?:\r\n|\r|\n|$)").Where(match => match.Length > 0)
+            .Select(match => new SourceLine(match.Index, match.Length, match.Value.TrimEnd('\r', '\n'))).ToArray();
+
+    private static SourceLine ResolveFragmentLine(IReadOnlyList<SourceLine> lines, StoryTextFragmentEntity fragment)
     {
-        if (preferredIndex >= 0
-            && preferredIndex < lines.Count
-            && IsMatchingFragmentLine(lines[preferredIndex], fragment))
-        {
-            return preferredIndex;
-        }
+        var index = fragment.SourceLine - 1;
+        if (index >= 0 && index < lines.Count && IsMatchingFragmentLine(lines[index].Text, fragment))
+            return lines[index];
 
-        var start = Math.Max(0, Math.Min(preferredIndex, lines.Count - 1) - 8);
-        var end = Math.Min(lines.Count - 1, Math.Max(preferredIndex, 0) + 8);
-        for (var i = start; i <= end; i++)
-        {
-            if (IsMatchingFragmentLine(lines[i], fragment))
-                return i;
-        }
-
-        var labelStart = Math.Max(0, (fragment.Label?.StartLine ?? 1) - 1);
-        var labelEnd = Math.Min(lines.Count - 1, (fragment.Label?.EndLine ?? lines.Count) - 1);
-        for (var i = labelStart; i <= labelEnd; i++)
-        {
-            if (IsMatchingFragmentLine(lines[i], fragment))
-                return i;
-        }
-
-        if (preferredIndex >= 0 && preferredIndex < lines.Count && SayLineRegex.IsMatch(lines[preferredIndex]))
-            return preferredIndex;
-
-        throw new InvalidOperationException($"Line {fragment.SourceLine} is no longer a Ren'Py dialogue/say statement.");
+        throw new InvalidOperationException(
+            $"{fragment.Label?.FilePath}:{fragment.SourceLine}: dialogue changed on disk. Reload the story index before editing this line.");
     }
 
     private static bool IsMatchingFragmentLine(string line, StoryTextFragmentEntity fragment)
@@ -670,7 +647,8 @@ public sealed class StoryStorageService : IStoryStorageService
         string line,
         string speakerCode,
         string plainText,
-        IReadOnlyList<string>? segmentSpeakerCodes = null)
+        IReadOnlyList<string>? segmentSpeakerCodes = null,
+        IReadOnlyList<string>? markupSegments = null)
     {
         var match = SayLineRegex.Match(line);
         if (!match.Success)
@@ -679,7 +657,7 @@ public sealed class StoryStorageService : IStoryStorageService
         var indent = Regex.Match(line, @"^\s*").Value;
         var quote = match.Groups["quote"].Value[0];
         var suffix = match.Groups["suffix"].Value;
-        var split = SplitLines(plainText ?? string.Empty);
+        var split = markupSegments ?? SplitLines(plainText ?? string.Empty);
         if (split.Count == 0)
             split = new[] { string.Empty };
 
@@ -714,7 +692,8 @@ public sealed class StoryStorageService : IStoryStorageService
 
     private static string EscapeRenPyString(string text, char quote)
     {
-        var escaped = text.Replace("\\", "\\\\", StringComparison.Ordinal);
+        var escaped = text.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal);
         return quote == '\''
             ? escaped.Replace("'", "\\'", StringComparison.Ordinal)
             : escaped.Replace("\"", "\\\"", StringComparison.Ordinal);

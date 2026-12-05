@@ -18,12 +18,17 @@ public partial class SaveChangesDialog : Window
     }
 
     public SaveChangesDialog(int unsavedCount)
+        : this(unsavedCount == 1
+            ? "Save changes before closing the editor?"
+            : $"Save changes in {unsavedCount} files before closing the editor?")
+    {
+    }
+
+    public SaveChangesDialog(string message)
         : this()
     {
         Title = "Unsaved changes";
-        MessageTextBlock.Text = unsavedCount == 1
-            ? "Save changes before closing the editor?"
-            : $"Save changes in {unsavedCount} files before closing the editor?";
+        MessageTextBlock.Text = message;
     }
 
     private void Save_OnClick(object? sender, RoutedEventArgs e)

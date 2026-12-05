@@ -5,10 +5,10 @@
              xmlns:AvaloniaEdit="clr-namespace:AvaloniaEdit;assembly=AvaloniaEdit"
              mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
              x:Class="RenPyVisualScriptMVVM.Modules.Editors.Views.AvaloniaEdit">
-    <Grid ColumnDefinitions="28,*">
+    <Grid ColumnDefinitions="22,*">
         <Border Name="BreakpointGutter"
                 Grid.Column="0"
-                Background="#121314">
+                Background="{DynamicResource WorkbenchBackground}">
             <Canvas Name="BreakpointCanvas"
                     ClipToBounds="True">
             </Canvas>
@@ -17,10 +17,10 @@
         <AvaloniaEdit:TextEditor
             Grid.Column="1"
             Name="textEditor"
-            FontFamily="Consolas"
+            FontFamily="{DynamicResource WorkbenchCodeFont}"
             FontSize="14"
             ShowLineNumbers="True"
-            Background="#121314"
-            Foreground="#d4d4d4"/>
+            Background="{DynamicResource WorkbenchBackground}"
+            Foreground="{DynamicResource WorkbenchText}"/>
     </Grid>
 </UserControl>

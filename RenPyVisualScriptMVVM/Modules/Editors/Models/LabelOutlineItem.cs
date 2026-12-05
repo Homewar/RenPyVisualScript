@@ -4,6 +4,7 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Models;
 
 public sealed class LabelOutlineItem
 {
+    public bool IsStart => Name == "start";
     public string Name { get; }
     public string FileName { get; }
     public string FilePath { get; }

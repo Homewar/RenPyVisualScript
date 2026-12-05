@@ -19,30 +19,14 @@
         CanResize="False">
 
     <Window.Styles>
-        <Style Selector="Button">
-            <Setter Property="MinWidth" Value="96"/>
-            <Setter Property="Padding" Value="14,8"/>
-            <Setter Property="CornerRadius" Value="8"/>
-            <Setter Property="Background" Value="#2A2D33"/>
-            <Setter Property="Foreground" Value="#E8EAED"/>
-            <Setter Property="BorderBrush" Value="#3A3D44"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Cursor" Value="Hand"/>
-        </Style>
 
-        <Style Selector="Button.primary">
-            <Setter Property="Background" Value="#4CAF50"/>
-            <Setter Property="Foreground" Value="White"/>
-            <Setter Property="BorderBrush" Value="#5FCB64"/>
-        </Style>
     </Window.Styles>
 
     <DockPanel>
         <views:CustomTitleBar DockPanel.Dock="Top"/>
 
         <Border Padding="18"
-                Background="#191a1b">
+                Background="{DynamicResource WorkbenchPanel}">
             <Grid RowDefinitions="Auto,*,Auto"
                   RowSpacing="16">
 
@@ -55,14 +39,14 @@
 
                     <TextBlock Text="Choose how the IDE should open this project."
                                FontSize="13"
-                               Foreground="#A8ADB7"/>
+                               Foreground="{DynamicResource WorkbenchMuted}"/>
                 </StackPanel>
 
                 <Border Grid.Row="1"
-                        Background="#15171B"
-                        BorderBrush="#252932"
+                        Background="{DynamicResource WorkbenchInput}"
+                        BorderBrush="{DynamicResource WorkbenchControl}"
                         BorderThickness="1"
-                        CornerRadius="10"
+                        CornerRadius="4"
                         Padding="14">
 
                     <StackPanel Spacing="16">
@@ -74,7 +58,7 @@
 
                             <TextBlock Text="{Binding SourceFolderPath}"
                                        TextWrapping="Wrap"
-                                       Foreground="#A8ADB7"
+                                       Foreground="{DynamicResource WorkbenchMuted}"
                                        FontSize="12"/>
                         </StackPanel>
 
@@ -89,7 +73,7 @@
                                            FontWeight="SemiBold"/>
 
                                 <TextBlock Text="Recommended while the IDE is still experimental."
-                                           Foreground="#8B929E"
+                                           Foreground="{DynamicResource WorkbenchMuted}"
                                            FontSize="12"
                                            TextWrapping="Wrap"/>
                             </StackPanel>

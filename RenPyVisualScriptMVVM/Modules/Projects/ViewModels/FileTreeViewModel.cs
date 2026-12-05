@@ -29,6 +29,8 @@ public class FileTreeViewModel : BaseViewModel
     public void Refresh()
     {
         Path = _projectContext.ProjectPath ?? string.Empty;
+        var expandedPaths = Nodes.SelectMany(Flatten).Where(node => node.IsExpanded)
+            .Select(node => node.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         Nodes.Clear();
 
         if (string.IsNullOrWhiteSpace(Path) || !Directory.Exists(Path))
@@ -37,6 +39,15 @@ public class FileTreeViewModel : BaseViewModel
         var root = new FileNode(Path, isRoot: true);
         Nodes.Add(root);
         LoadDirectory(root);
+        foreach (var node in Flatten(root).Where(node => expandedPaths.Contains(node.FullPath)))
+            node.IsExpanded = true;
+
+        static System.Collections.Generic.IEnumerable<FileNode> Flatten(FileNode node)
+        {
+            yield return node;
+            foreach (var child in node.Children.SelectMany(Flatten))
+                yield return child;
+        }
     }
 
     public FileNode? FindNode(string fullPath)
@@ -58,6 +69,8 @@ public class FileTreeViewModel : BaseViewModel
     public FileNode? AddPath(string fullPath)
     {
         var normalizedPath = System.IO.Path.GetFullPath(fullPath);
+        if (FindNode(normalizedPath) is { } existing)
+            return existing;
         var parentPath = Directory.Exists(normalizedPath)
             ? Directory.GetParent(normalizedPath)?.FullName
             : System.IO.Path.GetDirectoryName(normalizedPath);
@@ -121,6 +134,8 @@ public class FileTreeViewModel : BaseViewModel
                 .OrderBy(path => path, StringComparer.OrdinalIgnoreCase);
             foreach (var directory in directories)
             {
+                if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint))
+                    continue;
                 var node = new FileNode(directory, parentNode);
                 parentNode.Children.Add(node);
                 LoadDirectory(node);

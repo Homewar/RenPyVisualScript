@@ -1,4 +1,4 @@
-﻿using CommunityToolkit.Mvvm.Input;
+using CommunityToolkit.Mvvm.Input;
 using Avalonia.Data.Converters;
 using Avalonia.Media;
 using RenPyVisualScriptMVVM.Modules.Editors.Models;
@@ -32,7 +32,7 @@ using System.Threading.Tasks;
 
 namespace RenPyVisualScriptMVVM.Modules.Editors.ViewModels;
 
-public sealed class ScriptEditorViewModel : BaseViewModel
+public sealed partial class ScriptEditorViewModel : BaseViewModel
 {
     private static readonly Regex CharacterCodeRegex = new("^[A-Za-z_][A-Za-z0-9_]*$", RegexOptions.Compiled);
     private static readonly Regex CharacterDefinitionRegex = new(@"^\s*define\s+(?<code>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*Character\((?<args>.*)\)\s*$", RegexOptions.Compiled);
@@ -49,6 +49,8 @@ public sealed class ScriptEditorViewModel : BaseViewModel
     private readonly RenPyStructureReader _fallbackStructureReader = new();
     private bool _isShowingStoryIndexError;
     private GraphEditorWindowViewModel? _activeGraphViewModel;
+    private bool _openingGraph;
+    public Action<GraphEditorWindowViewModel>? PresentGraph { get; set; }
     private int _mainEditorSelectedIndex;
     private Character? _selectedCharacter;
 
@@ -73,6 +75,8 @@ public sealed class ScriptEditorViewModel : BaseViewModel
     public ObservableCollection<ResourceFileItem> VideoResources { get; } = new();
     public ObservableCollection<ResourceFileItem> FontResources { get; } = new();
 
+    public ObservableCollection<ResourceFileItem> OtherResources { get; } = new();
+    public ProjectExplorerViewModel Explorer { get; }
     public StoryTextEditorWindowViewModel StoryTextEditorVm { get; }
 
     public Character? SelectedCharacter
@@ -95,12 +99,16 @@ public sealed class ScriptEditorViewModel : BaseViewModel
             if (SetProperty(ref _mainEditorSelectedIndex, value))
             {
                 OnPropertyChanged(nameof(IsScriptsTabVisible));
+                OnPropertyChanged(nameof(ShowEmptyWorkspace));
+                OnPropertyChanged(nameof(ShowDocumentWorkspace));
                 OnPropertyChanged(nameof(IsStoryTabVisible));
             }
         }
     }
 
     public bool IsScriptsTabVisible => MainEditorSelectedIndex == 0;
+    public bool ShowDocumentWorkspace => IsScriptsTabVisible && Tabs.Count != 0;
+    public bool ShowEmptyWorkspace => IsScriptsTabVisible && Tabs.Count == 0;
     public bool IsStoryTabVisible => MainEditorSelectedIndex == 1;
 
     private string _structureSummary = "Проект ещё не разобран";
@@ -129,6 +137,8 @@ public sealed class ScriptEditorViewModel : BaseViewModel
 
                 OnPropertyChanged(nameof(RunButtonText));
                 OnPropertyChanged(nameof(StartPointText));
+                OnPropertyChanged(nameof(ShowEmptyWorkspace));
+                OnPropertyChanged(nameof(ShowDocumentWorkspace));
             }
         }
     }
@@ -189,8 +199,17 @@ public sealed class ScriptEditorViewModel : BaseViewModel
         _dialogs = dialogs;
         _loc = loc ?? Locator.Current;
 
+        Tabs.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(ShowEmptyWorkspace));
+            OnPropertyChanged(nameof(ShowDocumentWorkspace));
+        };
+        Explorer = new ProjectExplorerViewModel(this);
         FileTreeVm = new FileTreeViewModel(_ctx, _ide.ShowSystemResources);
         StoryTextEditorVm = new StoryTextEditorWindowViewModel(_ctx, _storyStorage, _dialogs);
+        StoryTextEditorVm.ImportProjectFont = ImportStoryFontAsync;
+        StoryTextEditorVm.HasModifiedCodeBuffer = path => Tabs.Any(tab =>
+            tab.IsModified && string.Equals(Path.GetFullPath(tab.FilePath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase));
         StoryTextEditorVm.SourceFilesChanged += OnStoryTextSourceFilesChanged;
 
         SaveCmd = new RelayCommand(SaveProject);
@@ -216,6 +235,9 @@ public sealed class ScriptEditorViewModel : BaseViewModel
     {
         if (e.PropertyName is nameof(IProjectContext.ProjectPath))
         {
+            OnPropertyChanged(nameof(ProjectPath));
+            StoryTextEditorVm.ResetForProjectChange();
+            _activeGraphViewModel?.CloseRequested?.Invoke();
             RefreshStructure();
         }
     }
@@ -242,6 +264,37 @@ public sealed class ScriptEditorViewModel : BaseViewModel
         _ = RefreshStructureAsync(refreshFileTree, rebuildStoryIndex, refreshReason);
     }
 
+    public async Task ApplyExplorerDiskChangesAsync(IReadOnlyCollection<string> paths, bool fullRefresh)
+    {
+        var scriptChanged = fullRefresh || paths.Any(path => Path.GetExtension(path).Equals(".rpy", StringComparison.OrdinalIgnoreCase));
+        foreach (var path in paths)
+        {
+            if (File.Exists(path) || Directory.Exists(path))
+                FileTreeVm.AddPath(path);
+            else if (FileTreeVm.FindNode(path) is { } node)
+            {
+                scriptChanged |= node.IsDirectory;
+                FileTreeVm.RemovePath(path);
+            }
+        }
+        foreach (var tab in Tabs.Where(tab => !tab.IsModified && paths.Contains(tab.FilePath, StringComparer.OrdinalIgnoreCase) && File.Exists(tab.FilePath)))
+            tab.RequestReload();
+        if (scriptChanged)
+        {
+            await RefreshStructureAsync(refreshFileTree: fullRefresh);
+            await RefreshOpenGraphFromProjectAsync();
+        }
+        else
+        {
+            await LoadResourceFilesAsync(_ctx.ProjectPath);
+            Explorer.Refresh();
+        }
+    }
+
+    public void CancelExplorerScan() => _assetScan?.Cancel();
+
+    private int _structureRevision;
+
     private async Task RefreshStructureAsync(bool refreshFileTree = true, bool rebuildStoryIndex = true, string? refreshReason = null)
     {
         if (refreshFileTree)
@@ -250,11 +303,9 @@ public sealed class ScriptEditorViewModel : BaseViewModel
             FileTreeVm.Refresh();
         }
 
-        ImageResources.Clear();
-        AudioResources.Clear();
-        VideoResources.Clear();
-        FontResources.Clear();
 
+        var revision = ++_structureRevision;
+        var projectPath = _ctx.ProjectPath;
         var snapshot = new ProjectStructureSnapshot(
             Array.Empty<Character>(),
             Array.Empty<LabelOutlineItem>(),
@@ -282,16 +333,19 @@ public sealed class ScriptEditorViewModel : BaseViewModel
             catch (Exception ex)
             {
                 Debug.WriteLine($"Project structure refresh error: {ex}");
-                snapshot = _fallbackStructureReader.Read(_ctx.ProjectPath);
+                snapshot = await Task.Run(() => _fallbackStructureReader.Read(projectPath));
             }
         }
 
         if (snapshot.Labels.Count == 0 && !string.IsNullOrWhiteSpace(_ctx.ProjectPath))
         {
-            var fallbackSnapshot = _fallbackStructureReader.Read(_ctx.ProjectPath);
+            var fallbackSnapshot = await Task.Run(() => _fallbackStructureReader.Read(projectPath));
             if (fallbackSnapshot.Labels.Count > 0)
                 snapshot = fallbackSnapshot;
         }
+
+        if (revision != _structureRevision || projectPath != _ctx.ProjectPath)
+            return;
 
         CharacterList.Clear();
         LabelList.Clear();
@@ -316,7 +370,10 @@ public sealed class ScriptEditorViewModel : BaseViewModel
         foreach (var item in BuildTransitionItems(snapshot.Links))
             TransitionItems.Add(item);
 
-        LoadResourceFiles(_ctx.ProjectPath);
+        await LoadResourceFilesAsync(projectPath);
+        if (revision != _structureRevision || projectPath != _ctx.ProjectPath)
+            return;
+        Explorer.Refresh();
 
         var projectName = string.IsNullOrWhiteSpace(ProjectName) ? "Проект" : ProjectName;
         StructureSummary = $"{projectName}: {CharacterList.Count} персонажей, {LabelList.Count} label, {StructureLinks.Count} связей, {ImageResources.Count} изображений, {AudioResources.Count} аудио, {VideoResources.Count} видео, {FontResources.Count} шрифтов";
@@ -366,45 +423,55 @@ public sealed class ScriptEditorViewModel : BaseViewModel
         }
     }
 
-    private void LoadResourceFiles(string? projectPath)
-    {
-        if (string.IsNullOrWhiteSpace(projectPath) || !Directory.Exists(projectPath))
-            return;
+    private System.Threading.CancellationTokenSource? _assetScan;
 
+    private async Task LoadResourceFilesAsync(string? projectPath)
+    {
+        _assetScan?.Cancel();
+        using var scan = new System.Threading.CancellationTokenSource();
+        _assetScan = scan;
+        Explorer.AssetStatus = "Loading resources?";
+        var showSystemResources = _ide.ShowSystemResources;
         try
         {
-            foreach (var file in Directory.EnumerateFiles(projectPath, "*", SearchOption.AllDirectories)
-                         .OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+            var resources = await Task.Run(() =>
             {
-                if (!_ide.ShowSystemResources && IsSystemResourcePath(file, projectPath))
-                    continue;
-
-                var ext = Path.GetExtension(file);
-                if (IsImageExtension(ext))
+                var result = new List<(int Category, ResourceFileItem Item)>();
+                if (!Directory.Exists(projectPath))
+                    return result;
+                var options = new EnumerationOptions { RecurseSubdirectories = true,
+                    IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+                foreach (var path in Directory.EnumerateFiles(projectPath, "*", options))
                 {
-                    ImageResources.Add(new ResourceFileItem(file, projectPath));
-                    continue;
+                    scan.Token.ThrowIfCancellationRequested();
+                    if (!showSystemResources && IsSystemResourcePath(path, projectPath))
+                        continue;
+                    var extension = Path.GetExtension(path);
+                    var category = IsImageExtension(extension) ? 0 : IsAudioExtension(extension) ? 1 :
+                        IsVideoExtension(extension) ? 2 : IsFontExtension(extension) ? 3 : 4;
+                    result.Add((category, new ResourceFileItem(path, projectPath, category)));
                 }
-
-                if (IsAudioExtension(ext))
-                {
-                    AudioResources.Add(new ResourceFileItem(file, projectPath));
-                    continue;
-                }
-
-                if (IsVideoExtension(ext))
-                {
-                    VideoResources.Add(new ResourceFileItem(file, projectPath));
-                    continue;
-                }
-
-                if (IsFontExtension(ext))
-                    FontResources.Add(new ResourceFileItem(file, projectPath));
-            }
+                return result;
+            }, scan.Token);
+            if (scan.IsCancellationRequested || _ctx.ProjectPath != projectPath)
+                return;
+            var lists = new[] { ImageResources, AudioResources, VideoResources, FontResources, OtherResources };
+            foreach (var list in lists)
+                list.Clear();
+            foreach (var (category, item) in resources)
+                lists[category].Add(item);
+            Explorer.AssetStatus = "";
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Debug.WriteLine($"LoadResourceFiles error: {ex}");
+            if (_assetScan == scan)
+                Explorer.AssetStatus = error.Message;
+        }
+        finally
+        {
+            if (_assetScan == scan)
+                _assetScan = null;
         }
     }
 
@@ -685,6 +752,9 @@ public sealed class ScriptEditorViewModel : BaseViewModel
         if (selectedNode.IsRoot)
             throw new InvalidOperationException("Root project folder cannot be deleted.");
 
+        VerifyExplorerMutation(selectedNode.FullPath);
+        var affectedTabs = Tabs.Where(tab => IsSameOrDescendantPath(selectedNode.FullPath, tab.FilePath)).ToArray();
+
         if (selectedNode.IsDirectory)
         {
             if (Directory.Exists(selectedNode.FullPath))
@@ -696,11 +766,8 @@ public sealed class ScriptEditorViewModel : BaseViewModel
                 File.Delete(selectedNode.FullPath);
         }
 
-        var openTab = Tabs.FirstOrDefault(t =>
-            string.Equals(Path.GetFullPath(t.FilePath), Path.GetFullPath(selectedNode.FullPath), StringComparison.OrdinalIgnoreCase));
-
-        if (openTab is not null)
-            Tabs.Remove(openTab);
+        foreach (var tab in affectedTabs)
+            Tabs.Remove(tab);
 
         FileTreeVm.RemovePath(selectedNode.FullPath);
         SelectedFileNode = selectedNode.Parent;
@@ -721,6 +788,10 @@ public sealed class ScriptEditorViewModel : BaseViewModel
 
         if (trimmedName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
             throw new InvalidOperationException("Name contains invalid characters.");
+
+        VerifyExplorerMutation(selectedNode.FullPath);
+        if (trimmedName.EndsWith('.') || trimmedName.EndsWith(' '))
+            throw new IOException("Invalid destination name.");
 
         var currentPath = Path.GetFullPath(selectedNode.FullPath);
         var parentDirectory = Path.GetDirectoryName(currentPath);
@@ -745,6 +816,82 @@ public sealed class ScriptEditorViewModel : BaseViewModel
         SelectedFileNode = renamedNode;
         NavigateToFile(targetPath);
         return targetPath;
+    }
+
+    private void VerifyExplorerMutation(string path)
+    {
+        VerifyExplorerPath(path);
+        if (Tabs.Any(tab => tab.IsModified && IsSameOrDescendantPath(path, tab.FilePath)))
+            throw new IOException("Save or close the affected documents before changing this path.");
+    }
+
+    private void VerifyExplorerPath(string path)
+    {
+        if (ProjectPath is not { } root || !IsSameOrDescendantPath(root, path))
+            throw new IOException("The path is outside the project.");
+        for (var current = Path.GetFullPath(path); IsSameOrDescendantPath(root, current);)
+        {
+            if (File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException($"Linked entries cannot be modified: {current}");
+            var parent = Path.GetDirectoryName(current);
+            if (parent is null)
+                break;
+            current = parent;
+        }
+    }
+
+    public async Task CopyExplorerFilesAsync(IReadOnlyCollection<string> sources, FileNode target, string? newName = null)
+    {
+        if (ProjectPath is not { } root || ResolveMoveTargetDirectory(target) is not { } directory)
+            throw new InvalidOperationException("Select a directory inside the project.");
+        if (!IsSameOrDescendantPath(root, directory))
+            throw new InvalidOperationException("Destination is outside the project.");
+        for (var ancestor = new DirectoryInfo(directory); ancestor is not null; ancestor = ancestor.Parent)
+        {
+            if (ancestor.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException($"Linked directory cannot be used as a destination: {ancestor.FullName}");
+            if (ancestor.FullName.Equals(root, StringComparison.OrdinalIgnoreCase))
+                break;
+        }
+        if (newName is not null && (newName != Path.GetFileName(newName) ||
+            newName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || newName.EndsWith('.') || newName.EndsWith(' ')))
+            throw new IOException("Invalid destination name.");
+        var copies = sources.Select(source => (Source: source, Target: Path.Combine(directory, newName ?? Path.GetFileName(source)))).ToArray();
+        if (copies.Select(copy => copy.Target).Distinct(StringComparer.OrdinalIgnoreCase).Count() != copies.Length ||
+            copies.Any(copy => File.Exists(copy.Target) || Directory.Exists(copy.Target)))
+            throw new IOException("One or more destination names are already in use.");
+
+        await Task.Run(() =>
+        {
+            var staged = new List<(string Temp, string Target)>();
+            var committed = new List<string>();
+            try
+            {
+                foreach (var copy in copies)
+                {
+                    var temp = Path.Combine(directory, $".{Guid.NewGuid():N}.tmp");
+                    staged.Add((temp, copy.Target));
+                    File.Copy(copy.Source, temp);
+                }
+                foreach (var item in staged)
+                {
+                    File.Move(item.Temp, item.Target);
+                    committed.Add(item.Target);
+                }
+            }
+            catch
+            {
+                foreach (var destination in committed)
+                    File.Delete(destination);
+                throw;
+            }
+            finally
+            {
+                foreach (var item in staged)
+                    File.Delete(item.Temp);
+            }
+        });
+        await ApplyExplorerDiskChangesAsync(copies.Select(copy => copy.Target).ToArray(), fullRefresh: false);
     }
 
     public bool CanMoveFileSystemEntry(string sourcePath, FileNode? targetNode)
@@ -780,6 +927,9 @@ public sealed class ScriptEditorViewModel : BaseViewModel
 
         if (sourceNode.IsRoot)
             throw new InvalidOperationException("Root project folder cannot be moved.");
+
+        VerifyExplorerMutation(sourceNode.FullPath);
+        VerifyExplorerPath(ResolveMoveTargetDirectory(targetNode) ?? throw new IOException("Missing destination."));
 
         var sourcePath = Path.GetFullPath(sourceNode.FullPath);
         var targetDirectory = ResolveMoveTargetDirectory(targetNode);
@@ -837,7 +987,7 @@ public sealed class ScriptEditorViewModel : BaseViewModel
                 header,
                 filePath,
                 closeAction: t => Tabs.Remove(t),
-                fileSavedAction: OnTabFileSaved);
+                fileSavedAction: OnTabFileSaved) { ProjectPath = ProjectPath };
 
             tab.RequestNavigation(line);
             Tabs.Add(tab);
@@ -1050,6 +1200,7 @@ public sealed class ScriptEditorViewModel : BaseViewModel
 
         return ext.Equals(".mp4", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".webm", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".ogv", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".avi", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".mov", StringComparison.OrdinalIgnoreCase)
             || ext.Equals(".mkv", StringComparison.OrdinalIgnoreCase)
@@ -1171,7 +1322,7 @@ public sealed class ScriptEditorViewModel : BaseViewModel
             if (string.IsNullOrWhiteSpace(tab.FilePath))
                 continue;
 
-            File.WriteAllText(tab.FilePath, tab.ScriptText);
+            tab.SaveToDisk(ProjectPath, tab.ScriptText);
             tab.MarkSaved();
 
             if (Path.GetExtension(tab.FilePath).Equals(".rpy", StringComparison.OrdinalIgnoreCase))
@@ -1256,6 +1407,24 @@ public sealed class ScriptEditorViewModel : BaseViewModel
         _ = OpenGraphWindowAsync();
     }
 
+    private async Task<string> ImportStoryFontAsync(string sourcePath)
+    {
+        if (ProjectPath is not { } root || FileTreeVm.FindNode(Path.Combine(root, "game")) is not { } game)
+            throw new InvalidOperationException("Open a Ren'Py project before importing fonts.");
+        if (Path.GetExtension(sourcePath).ToLowerInvariant() is not (".ttf" or ".otf" or ".ttc"))
+            throw new InvalidOperationException("Choose a TrueType or OpenType font.");
+        var folderPath = Path.Combine(game.FullPath, "fonts");
+        var folder = FileTreeVm.FindNode(folderPath);
+        if (folder is null)
+        {
+            VerifyExplorerPath(game.FullPath);
+            Directory.CreateDirectory(folderPath);
+            folder = FileTreeVm.AddPath(folderPath) ?? throw new IOException("The project's fonts folder is unavailable.");
+        }
+        await CopyExplorerFilesAsync(new[] { sourcePath }, folder);
+        return "fonts/" + Path.GetFileName(sourcePath);
+    }
+
     private void OpenStoryTextEditorWindow()
     {
         MainEditorSelectedIndex = 1;
@@ -1276,40 +1445,65 @@ public sealed class ScriptEditorViewModel : BaseViewModel
             filePaths.Select(Path.GetFullPath),
             StringComparer.OrdinalIgnoreCase);
 
-        foreach (var tab in Tabs.Where(x => changed.Contains(Path.GetFullPath(x.FilePath))).ToArray())
+        foreach (var tab in Tabs.Where(x => !x.IsModified && changed.Contains(Path.GetFullPath(x.FilePath))).ToArray())
             tab.RequestReload();
 
         RefreshStructure(refreshFileTree: false, rebuildStoryIndex: false);
     }
 
-    private async Task OpenGraphWindowAsync()
+    public async Task OpenGraphWindowAsync()
     {
-        if (_windows.ActivateWindow<GraphEditorWindowViewModel>())
+        if (_activeGraphViewModel is { } active)
+        {
+            if (PresentGraph is { } present)
+                present(active);
+            else
+                _windows.ActivateWindow<GraphEditorWindowViewModel>();
+            return;
+        }
+        if (_openingGraph)
             return;
 
-        var vm = _loc.GetService<GraphEditorWindowViewModel>()!;
-        _activeGraphViewModel = vm;
-        vm.GraphSaved -= OnGraphSaved;
-        vm.GraphSaved += OnGraphSaved;
-        var snapshot = new ProjectStructureSnapshot(Array.Empty<Character>(), Array.Empty<LabelOutlineItem>(), Array.Empty<StructureLinkItem>());
-        if (!string.IsNullOrWhiteSpace(_ctx.ProjectPath))
+        _openingGraph = true;
+        try
         {
+            var vm = _loc.GetService<GraphEditorWindowViewModel>()!;
+            vm.AutoLayoutNewGraphs = _ide.AutoLayoutGraphLabels;
+            var projectPath = _ctx.ProjectPath;
+            var presenter = PresentGraph;
+            ProjectStructureSnapshot snapshot;
             try
             {
-                snapshot = await _storyStorage.ReadProjectStructureAsync(_ctx.ProjectPath);
+                snapshot = await Task.Run(() => _fallbackStructureReader.Read(projectPath));
             }
-            catch (Exception ex)
+            catch (Exception error)
             {
-                Debug.WriteLine($"Graph snapshot DB read error: {ex}");
-                await ShowStoryIndexErrorAsync(ex);
-                snapshot = _fallbackStructureReader.Read(_ctx.ProjectPath);
+                await _windows.ShowDialogAsync(new MessageDialogViewModel("Ошибка открытия графа", error.Message));
+                return;
             }
-
-            if (snapshot.Labels.Count == 0)
-                snapshot = _fallbackStructureReader.Read(_ctx.ProjectPath);
+            if (!string.Equals(projectPath, _ctx.ProjectPath, StringComparison.Ordinal) || presenter != PresentGraph)
+                return;
+            vm.IsDocumentDirty = relative => StoryTextEditorVm.IsDocumentModified || StoryTextEditorVm.HasPendingSourceDraft || StoryTextEditorVm.IsSavingScene ||
+                Tabs.Any(tab => tab.IsModified && string.Equals(Path.GetFullPath(tab.FilePath),
+                    Path.GetFullPath(Path.Combine(projectPath!, relative)), StringComparison.OrdinalIgnoreCase));
+            vm.Closed = () =>
+            {
+                vm.GraphSaved -= OnGraphSaved;
+                vm.ExternalDocumentsChanged -= OnGraphSaved;
+                if (_activeGraphViewModel == vm)
+                    _activeGraphViewModel = null;
+            };
+            vm.DocumentRenamed = (oldPath, newPath) => UpdateOpenTabsAfterRename(oldPath, newPath, isDirectory: false);
+            _activeGraphViewModel = vm;
+            vm.GraphSaved += OnGraphSaved;
+            vm.ExternalDocumentsChanged += OnGraphSaved;
+            vm.LoadSnapshot(snapshot, ProjectName, _ctx.ProjectPath);
+            if (PresentGraph is { } present)
+                present(vm);
+            else
+                _windows.ShowWindow(vm);
         }
-        vm.LoadSnapshot(snapshot, ProjectName, _ctx.ProjectPath);
-        _windows.ShowWindow(vm);
+        finally { _openingGraph = false; }
     }
 
     private void OnGraphSaved(IReadOnlyCollection<string> updatedFiles)
@@ -1343,7 +1537,7 @@ public sealed class ScriptEditorViewModel : BaseViewModel
             updatedFiles.Select(path => Path.GetFullPath(Path.Combine(_ctx.ProjectPath!, path.Replace('/', Path.DirectorySeparatorChar)))),
             StringComparer.OrdinalIgnoreCase);
 
-        foreach (var tab in Tabs.Where(tab => changedFiles.Contains(Path.GetFullPath(tab.FilePath))).ToArray())
+        foreach (var tab in Tabs.Where(tab => !tab.IsModified && changedFiles.Contains(Path.GetFullPath(tab.FilePath))).ToArray())
             tab.RequestReload();
     }
 
@@ -1360,7 +1554,7 @@ public sealed class ScriptEditorViewModel : BaseViewModel
 
     private async Task RefreshOpenGraphFromProjectAsync()
     {
-        if (_activeGraphViewModel is null)
+        if (_activeGraphViewModel is null || _activeGraphViewModel.ProjectPath != _ctx.ProjectPath)
             return;
 
         try

@@ -2,14 +2,18 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="RenPyVisualScriptMVVM.Modules.Shell.Views.CustomTitleBar"
              x:Name="Root"
-             Height="40"
+             Height="34"
              >
 
-    <Border
-            BorderBrush="#ea592a"
+    <Border Background="{DynamicResource WorkbenchChrome}"
+            BorderBrush="{DynamicResource WorkbenchBorder}"
             BorderThickness="0,0,0,1">
 
         <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto">
+            <TextBlock Text="{ReflectionBinding $parent[Window].Title}" MaxWidth="190"
+                       TextTrimming="CharacterEllipsis" Margin="10,0,8,0" VerticalAlignment="Center"
+                       FontWeight="SemiBold" Foreground="{DynamicResource WorkbenchText}"
+                       IsVisible="{Binding !HasLeftContent, ElementName=Root}"/>
             <!-- Slot for Menu -->
             <ContentControl Grid.Column="1"
                             Content="{Binding LeftContent, ElementName=Root}"
@@ -32,8 +36,8 @@
                         HorizontalAlignment="Right"
                         VerticalAlignment="Stretch">
 
-                <Button Width="46"
-                        Height="40"
+                <Button Width="40"
+                        Height="34"
                         Padding="0"
                         Margin="0"
                         Background="Transparent"
@@ -43,18 +47,12 @@
                         VerticalAlignment="Stretch"
                         HorizontalContentAlignment="Center"
                         VerticalContentAlignment="Center"
-                        Click="MinimizeButton_OnClick">
-                    <TextBlock Text="&#xE921;"
-                            FontFamily="Segoe MDL2 Assets"
-                            FontSize="10"
-                            Foreground="#CCCCCC"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            TextAlignment="Center"/>
+                        ToolTip.Tip="Minimize" Click="MinimizeButton_OnClick">
+                    <PathIcon Width="11" Height="11" Data="{DynamicResource WorkbenchMinimizeIcon}"/>
                 </Button>
 
-                <Button Width="46"
-                        Height="40"
+                <Button Width="40"
+                        Height="34"
                         Padding="0"
                         Margin="0"
                         Background="Transparent"
@@ -64,18 +62,12 @@
                         VerticalAlignment="Stretch"
                         HorizontalContentAlignment="Center"
                         VerticalContentAlignment="Center"
-                        Click="MaximizeButton_OnClick">
-                    <TextBlock Text="&#xE922;"
-                            FontFamily="Segoe MDL2 Assets"
-                            FontSize="10"
-                            Foreground="#CCCCCC"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            TextAlignment="Center"/>
+                        IsEnabled="{ReflectionBinding $parent[Window].CanResize}" ToolTip.Tip="Maximize or restore" Click="MaximizeButton_OnClick">
+                    <PathIcon Width="11" Height="11" Data="{DynamicResource WorkbenchMaximizeIcon}"/>
                 </Button>
 
-                <Button Width="46"
-                        Height="40"
+                <Button Width="40"
+                        Height="34"
                         Padding="0"
                         Margin="0"
                         Background="Transparent"
@@ -85,14 +77,8 @@
                         VerticalAlignment="Stretch"
                         HorizontalContentAlignment="Center"
                         VerticalContentAlignment="Center"
-                        Click="CloseButton_OnClick">
-                    <TextBlock Text="&#xE8BB;"
-                            FontFamily="Segoe MDL2 Assets"
-                            FontSize="10"
-                            Foreground="#CCCCCC"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            TextAlignment="Center"/>
+                        ToolTip.Tip="Close" Click="CloseButton_OnClick">
+                    <PathIcon Width="11" Height="11" Data="{DynamicResource WorkbenchCloseIcon}"/>
                 </Button>
 
             </StackPanel>

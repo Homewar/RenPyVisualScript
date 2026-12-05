@@ -42,11 +42,21 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
     private string? _projectName;
     private readonly Dictionary<string, ImageBrush?> _imageBrushCache = new(StringComparer.OrdinalIgnoreCase);
 
+    public bool AutoLayoutNewGraphs { get; set; } = true;
     public string Title { get; private set; } = "Graph Editor";
     public string? ProjectPath { get; private set; }
     public ProjectStructureSnapshot? Snapshot => _snapshot;
     public event Action<IReadOnlyCollection<string>>? GraphSaved;
+    public event Action<IReadOnlyCollection<string>>? ExternalDocumentsChanged;
     public event Action? SnapshotRefreshed;
+    public Func<string, bool>? IsDocumentDirty { get; set; }
+    public Func<bool>? HasPendingGraphChanges { get; set; }
+    public Action? Closed { get; set; }
+    public Action? CloseRequested { get; set; }
+    public Action<string, string>? DocumentRenamed { get; set; }
+    public ProjectStructureSnapshot? PreviousSnapshot { get; private set; }
+    private readonly System.Threading.SemaphoreSlim _refreshGate = new(1);
+    private long _refreshVersion;
 
     public void LoadSnapshot(ProjectStructureSnapshot snapshot, string? projectName = null, string? projectPath = null)
     {
@@ -61,17 +71,45 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
         OnPropertyChanged(nameof(Title));
     }
 
-    public Task RefreshSnapshotFromProjectAsync()
+    public async Task RefreshSnapshotFromProjectAsync()
     {
         if (string.IsNullOrWhiteSpace(ProjectPath))
-            return Task.CompletedTask;
+            return;
 
-        var structureReader = new RenPyStructureReader();
-        var snapshot = structureReader.Read(ProjectPath);
-        LoadSnapshot(snapshot, _projectName, ProjectPath);
-        SnapshotRefreshed?.Invoke();
-        return Task.CompletedTask;
+        var revision = ++_refreshVersion;
+        var path = ProjectPath;
+        await _refreshGate.WaitAsync();
+        try
+        {
+            if (path != ProjectPath || revision != _refreshVersion)
+                return;
+            var snapshot = await Task.Run(() => new RenPyStructureReader().Read(path));
+            if (path != ProjectPath || revision != _refreshVersion || HasPendingGraphChanges?.Invoke() == true)
+                return;
+            if (_snapshot is not null &&
+                _snapshot.Documents.Select(document => (document.Path, document.Hash))
+                    .SequenceEqual(snapshot.Documents.Select(document => (document.Path, document.Hash))))
+                return;
+            PreviousSnapshot = _snapshot;
+            LoadSnapshot(snapshot, _projectName, path);
+            SnapshotRefreshed?.Invoke();
+        }
+        finally
+        {
+            _refreshGate.Release();
+        }
     }
+
+    public void Detach()
+    {
+        _refreshVersion++;
+        CloseRequested = null;
+        HasPendingGraphChanges = null;
+    }
+
+    public void ReloadSnapshot(ProjectStructureSnapshot snapshot) => LoadSnapshot(snapshot, _projectName, ProjectPath);
+
+    public void NotifyExternalDocumentsChanged(IReadOnlyCollection<string> paths) => ExternalDocumentsChanged?.Invoke(paths);
 
     public void NotifyGraphSaved(IReadOnlyCollection<string> updatedFiles)
     {
@@ -93,11 +131,10 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
 
         var nodeWidth = Node.DefaultSize.Width;
         var nodeHeight = Node.DefaultSize.Height;
-        const double columnGap  = 160;  // horizontal gap between aligned node columns
-        const double startX     = 180;
-        const double startY     = 120;
 
-        var nodeByLabel = new Dictionary<string, Node>(StringComparer.OrdinalIgnoreCase);
+        var nodeByLabel = new Dictionary<string, Node>(StringComparer.Ordinal);
+        var ambiguous = orderedLabels.GroupBy(label => label.Name, StringComparer.Ordinal)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
         var imageIndex = BuildProjectImageIndex(ProjectPath);
 
         // ── 1. Create all nodes (position TBD) ──────────────────────────────
@@ -110,6 +147,7 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
             var node = new Node
             {
                 Title             = label.Name,
+                OriginalName      = label.Name,
                 Background        = GetNodeBrush(label.FilePath),
                 ImageBackground   = CreateImageBrush(FindFirstLabelImagePath(label, imageIndex)),
                 Size              = new Size(nodeWidth, nodeHeight),
@@ -120,7 +158,8 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
                 BodyLines         = label.BodyLines.ToList()
             };
             nodes.Add(node);
-            nodeByLabel[label.Name] = node;
+            if (!ambiguous.Contains(label.Name))
+                nodeByLabel[label.Name] = node;
         }
 
         // ── 2. Build edge list ───────────────────────────────────────────────
@@ -144,9 +183,7 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
             if (!nodeByLabel.TryGetValue(link.Target, out var targetNode)
                 && !connectorByMenuName.TryGetValue(link.Target, out targetNode))
                 continue;
-            if (edges.Any(e => e.Start == sourceNode && e.End == targetNode))
-                continue;
-            edges.Add(new Edge(sourceNode, targetNode));
+            edges.Add(new Edge(sourceNode, targetNode) { SourceLink = link });
         }
 
         var connectorByScreenName = new Dictionary<string, Node>(StringComparer.OrdinalIgnoreCase);
@@ -169,6 +206,7 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
             {
                 Title = group.Key,
                 ScreenName = group.Key,
+                ConnectorKey = $"screen:{group.Key}",
                 IsScreenConnector = true,
                 Background = Brush.Parse("#2C3E50"),
                 ImageBackground = null,
@@ -215,6 +253,7 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
             {
                 Title = group.Key.MenuName,
                 MenuName = group.Key.MenuName,
+                ConnectorKey = $"menu:{group.Key.Source}:{group.Key.MenuName}",
                 IsMenuConnector = true,
                 Background = Brush.Parse("#5B3A29"),
                 ImageBackground = null,
@@ -231,7 +270,10 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
             foreach (var targetNode in targetNodes)
             {
                 if (!edges.Any(edge => edge.Start == connectorNode && edge.End == targetNode))
-                    edges.Add(new Edge(connectorNode, targetNode));
+                    edges.Add(new Edge(connectorNode, targetNode)
+                    {
+                        SourceLink = group.First(link => link.Target == targetNode.OriginalName)
+                    });
             }
         }
 
@@ -251,119 +293,6 @@ public sealed class GraphEditorWindowViewModel : BaseViewModel
 
             if (!edges.Any(edge => edge.Start == sourceNode && edge.End == menuConnectorNode))
                 edges.Add(new Edge(sourceNode, menuConnectorNode));
-        }
-
-        // ── 3. Tree layout ───────────────────────────────────────────────────
-        // Build adjacency: children[node] = ordered list of direct successors
-        var children = nodes.ToDictionary(n => n, _ => new List<Node>());
-        var inDegree  = nodes.ToDictionary(n => n, _ => 0);
-
-        foreach (var edge in edges)
-        {
-            if (edge.Start == edge.End) continue;          // self-loops don't count
-            children[edge.Start].Add(edge.End);
-            inDegree[edge.End]++;
-        }
-
-        // Roots = nodes with in-degree 0 (or all nodes if graph has no roots)
-        var roots = nodes.Where(n => inDegree[n] == 0).ToList();
-        if (roots.Count == 0) roots = nodes.Take(1).ToList();
-
-        // Assign tree columns (depth) via BFS to avoid revisiting
-        var depth    = new Dictionary<Node, int>();
-        var queue    = new Queue<Node>();
-        foreach (var root in roots) { depth[root] = 0; queue.Enqueue(root); }
-
-        while (queue.Count > 0)
-        {
-            var current = queue.Dequeue();
-            foreach (var child in children[current])
-            {
-                if (!depth.ContainsKey(child))
-                {
-                    depth[child] = depth[current] + 1;
-                    queue.Enqueue(child);
-                }
-            }
-        }
-
-        // Any node not reachable from roots gets its own column
-        foreach (var node in nodes)
-            if (!depth.ContainsKey(node))
-                depth[node] = 0;
-
-        // Group nodes by column
-        var byColumn = nodes.GroupBy(n => depth[n])
-                            .OrderBy(g => g.Key)
-                            .ToList();
-
-        // Assign X centre for each column
-        var columnCenterX = new Dictionary<int, double>();
-        double x = startX;
-        foreach (var col in byColumn)
-        {
-            columnCenterX[col.Key] = x;
-            x += nodeWidth + columnGap;
-        }
-
-        // Assign Y centres: children of a node are stacked with 1.1 × nodeHeight spacing,
-        // then the parent is centred on its children group.
-        // We do a post-order DFS to assign Y bottom-up.
-        var assignedY = new Dictionary<Node, double>();
-        // Track the next available Y per column (used for nodes with no children yet placed)
-        var nextY = new Dictionary<int, double>();
-        foreach (var col in byColumn) nextY[col.Key] = startY;
-
-        void AssignY(Node node, HashSet<Node> visiting)
-        {
-            if (assignedY.ContainsKey(node)) return;
-            if (!visiting.Add(node)) return;   // cycle guard
-
-            var childList = children[node]
-                .Where(c => c != node)         // skip self-loops
-                .ToList();
-
-            // Recurse into children first
-            foreach (var child in childList)
-                AssignY(child, visiting);
-
-            if (childList.Count > 0 && childList.All(c => assignedY.ContainsKey(c)))
-            {
-                // Centre parent on its children
-                double minChildY = childList.Min(c => assignedY[c]);
-                double maxChildY = childList.Max(c => assignedY[c]);
-                double parentY   = (minChildY + maxChildY) / 2.0;
-
-                // Make sure this Y doesn't collide with already-placed nodes in same column
-                int col = depth[node];
-                double minY = nextY.ContainsKey(col) ? nextY[col] : startY;
-                parentY = Math.Max(parentY, minY);
-
-                assignedY[node] = parentY;
-                nextY[col] = parentY + nodeHeight * 1.1;
-            }
-            else
-            {
-                // Leaf (or children not yet known): use nextY for this column
-                int col = depth[node];
-                double y2 = nextY.ContainsKey(col) ? nextY[col] : startY;
-                assignedY[node] = y2;
-                nextY[col] = y2 + nodeHeight * 1.1;
-            }
-
-            visiting.Remove(node);
-        }
-
-        // Process roots first, then any remaining nodes
-        var visiting = new HashSet<Node>();
-        foreach (var root in roots) AssignY(root, visiting);
-        foreach (var node in nodes)  AssignY(node, visiting);
-
-        // Apply positions
-        foreach (var node in nodes)
-        {
-            node.X = columnCenterX[depth[node]];
-            node.Y = assignedY.ContainsKey(node) ? assignedY[node] : startY;
         }
 
         return (nodes, edges);

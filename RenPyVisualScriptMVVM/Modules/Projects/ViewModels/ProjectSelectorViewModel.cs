@@ -16,6 +16,28 @@ public sealed class ProjectSelectorViewModel : BaseViewModel
 
     public ObservableCollection<ProjectInfo> Projects { get; } = new();
 
+    private string _query = "";
+    public string Query
+    {
+        get => _query;
+        set
+        {
+            if (SetProperty(ref _query, value ?? ""))
+                NotifyProjectResultsChanged();
+        }
+    }
+
+    public ProjectInfo[] MatchingProjects => Projects.Where(project => string.IsNullOrWhiteSpace(Query) ||
+        project.Name.Contains(Query.Trim(), StringComparison.OrdinalIgnoreCase) ||
+        project.FolderPath.Contains(Query.Trim(), StringComparison.OrdinalIgnoreCase)).ToArray();
+    public bool NoMatchingProjects => MatchingProjects.Length == 0;
+
+    private void NotifyProjectResultsChanged()
+    {
+        OnPropertyChanged(nameof(MatchingProjects));
+        OnPropertyChanged(nameof(NoMatchingProjects));
+    }
+
     private ProjectInfo? _selectedProject;
     public ProjectInfo? SelectedProject
     {
@@ -41,6 +63,7 @@ public sealed class ProjectSelectorViewModel : BaseViewModel
     {
         _settings = settings;
 
+        Projects.CollectionChanged += (_, _) => NotifyProjectResultsChanged();
         SyncWithDisk();
 
         RefreshCmd = new RelayCommand(SyncWithDisk);
@@ -51,20 +74,26 @@ public sealed class ProjectSelectorViewModel : BaseViewModel
 
     private void RemoveSelected()
     {
-        if (SelectedProject is null)
+        if (SelectedProject is not { } project)
             return;
 
         try
         {
-            Directory.Delete(SelectedProject.FolderPath, recursive: true);
+            var root = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "Project"));
+            var folder = Path.GetFullPath(project.FolderPath);
+            if (!string.Equals(Path.GetDirectoryName(folder), root, StringComparison.OrdinalIgnoreCase) ||
+                File.GetAttributes(folder).HasFlag(FileAttributes.ReparsePoint))
+                throw new IOException("Only project folders directly inside the workspace can be deleted.");
+            Directory.Delete(folder, recursive: true);
         }
         catch (Exception ex)
         {
             Console.WriteLine("Remove project error: " + ex);
+            throw;
         }
 
-        Projects.Remove(SelectedProject);
-        SelectedProject = Projects.FirstOrDefault();
+        Projects.Remove(project);
+        SelectedProject = MatchingProjects.FirstOrDefault();
     }
 
     private void Ok()

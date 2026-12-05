@@ -8,7 +8,7 @@
         Height="460"
         MinWidth="640"
         MinHeight="360"
-        Background="#1e1e1e"
+        Background="{DynamicResource WorkbenchBackground}"
         Title="{Binding Title}">
   
   <DockPanel>
@@ -21,8 +21,8 @@
                AcceptsReturn="True"
                TextWrapping="Wrap"
                Foreground="White"
-               Background="#252526"
-               BorderBrush="#3c3c3c" />
+               Background="{DynamicResource WorkbenchPanel}"
+               BorderBrush="{DynamicResource WorkbenchBorder}" />
     </ScrollViewer>
 
     <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">

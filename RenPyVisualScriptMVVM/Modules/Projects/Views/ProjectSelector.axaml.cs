@@ -26,4 +26,17 @@ public partial class ProjectSelector : Window
     }
 
     private void OnRequestClose(bool? dialogResult) => Close(dialogResult);
+    private async void DeleteProject_OnClick(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        if (_vm?.SelectedProject is not { } project)
+            return;
+        var dialogs = new RenPyVisualScriptMVVM.Modules.Editors.Services.EditorDialogService();
+        if (!await dialogs.ShowConfirmDialogAsync(this, "Delete project",
+            $"Permanently delete '{project.Name}'?{System.Environment.NewLine}{project.FolderPath}", "Delete"))
+            return;
+        if (_vm.SelectedProject != project)
+            return;
+        try { _vm.RemoveCmd.Execute(null); }
+        catch (System.Exception error) { await dialogs.ShowMessageAsync(this, "Delete project", error.Message); }
+    }
 }

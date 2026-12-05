@@ -1,4 +1,4 @@
-﻿using Avalonia.Media;
+using Avalonia.Media;
 using System;
 using Avalonia.Media.Imaging;
 using System.Collections.Generic;
@@ -20,6 +20,11 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Models
             AlignmentY = AlignmentY.Center
         });
 
+        public Guid NodeId { get; set; } = Guid.NewGuid();
+        public Guid? SourceDocumentId { get; set; }
+        public Guid? TargetDocumentId { get; set; }
+        public string? OriginalName { get; set; }
+        public bool HiddenFromStoryGraph { get; set; }
         public double X { get; set; }
         public double Y { get; set; }
         public string Title { get; set; } = "";
@@ -38,6 +43,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Models
         public string? ScreenName { get; set; }
         public bool IsMenuConnector { get; set; }
         public string? MenuName { get; set; }
+        internal string? ConnectorKey { get; set; }
         public string? RouteName { get; set; }
         public string LabelStatus { get; set; } = "В разработке";
         public string? SourceFilePath { get; set; }
@@ -55,6 +61,7 @@ namespace RenPyVisualScriptMVVM.Modules.GraphEditor.Models
 
     public class Edge
     {
+        public RenPyVisualScriptMVVM.Modules.Editors.Models.StructureLinkItem? SourceLink { get; init; }
         public Node Start { get; set; }
         public Node End { get; set; }
 

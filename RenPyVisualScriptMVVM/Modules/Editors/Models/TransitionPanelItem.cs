@@ -6,6 +6,16 @@ namespace RenPyVisualScriptMVVM.Modules.Editors.Models;
 public sealed class TransitionPanelItem
 {
     public string Kind { get; }
+    public string Icon => Kind == "call" ? "call" : IsMenuGroup || IsBranchGroup ? "branch" : "jump";
+    public string MissingTargets { get; private set; } = "";
+    public bool HasMissingTargets => MissingTargets.Length > 0;
+
+    public void UpdateMissingTargets(ISet<string> knownLabels)
+    {
+        var targets = ShowTarget ? new[] { Target } : Choices.Select(choice => choice.Target);
+        MissingTargets = string.Join(", ", targets.Where(target => target.Length > 0 &&
+            target != "(inline branch)" && !knownLabels.Contains(target)).Distinct());
+    }
     public string Source { get; }
     public string FileName { get; }
     public int Line { get; }
